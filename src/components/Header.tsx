@@ -83,7 +83,7 @@ export default function Header() {
   };
 
   return (
-    <header className="sticky top-0 z-50 bg-[#0a0a0a]/80 backdrop-blur-lg border-b border-white/10">
+    <header className="no-print sticky top-0 z-50 bg-[#0a0a0a]/80 backdrop-blur-lg border-b border-white/10">
       <div className="max-w-7xl mx-auto px-4 h-20 flex items-center justify-between">
         <Link to="/" className="flex items-center gap-3 group">
           <div className="w-12 h-12 bg-brand-green rounded-2xl flex items-center justify-center group-hover:rotate-12 transition-all duration-500 shadow-lg shadow-brand-green/20 border border-white/10">
@@ -108,15 +108,13 @@ export default function Header() {
             <LineChartIcon className="w-4 h-4" />
             تحليل السوق
           </button>
-          <a 
-             href="https://chat-gpt-emploi.vercel.app/?fbclid=IwcGRvZgNleHRuA2FlbQIxMQBzcnRjBmFwcF9pZA8yNzUyNTQ2OTI1OTgyNzkAAR6hFdfEel-xLQZmdTOSDcD7SM1700ErYvuHdG75jZf3HaCgN15frINNGicFJQ_aem_wFQP2v-eI0txFtI_BFu_Bg" 
-            target="_blank" 
-            rel="noopener noreferrer"
-            className="flex items-center gap-2 text-sm font-bold text-cyan-400 hover:text-cyan-300 transition-colors drop-shadow-[0_0_8px_rgba(34,211,238,0.5)] bg-cyan-400/10 px-3 py-1.5 rounded-full border border-cyan-400/20"
+          <Link
+            to="/ai-mechanic"
+            className="flex items-center gap-2 text-sm font-bold text-cyan-400 hover:text-cyan-300 transition-colors bg-cyan-400/10 px-3 py-1.5 rounded-full border border-cyan-400/20 whitespace-nowrap"
           >
-            <Activity className="w-4 h-4 animate-pulse" />
-            تشخيص سيارتي
-          </a>
+            <Activity className="w-4 h-4" />
+            تشخيص سيارتي (AI Mechanic)
+          </Link>
         </nav>
 
         <div className="flex items-center gap-2 sm:gap-4">

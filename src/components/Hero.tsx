@@ -194,15 +194,13 @@ export default function Hero() {
               تحليل السوق والتوقعات
             </button>
 
-            <a 
-              href="https://chat-gpt-emploi.vercel.app/?fbclid=IwcGRvZgNleHRuA2FlbQIxMQBzcnRjBmFwcF9pZA8yNzUyNTQ2OTI1OTgyNzkAAR6hFdfEel-xLQZmdTOSDcD7SM1700ErYvuHdG75jZf3HaCgN15frINNGicFJQ_aem_wFQP2v-eI0txFtI_BFu_Bg"
-              target="_blank"
-              rel="noopener noreferrer"
+            <Link
+              to="/ai-mechanic"
               className="btn-secondary !bg-cyan-500/10 !border-cyan-500/30 !text-cyan-400 !py-4 !px-8 text-base sm:text-lg shadow-[0_0_30px_rgba(34,211,238,0.2)] hover:scale-105 hover:bg-cyan-500/20 transition-all flex items-center gap-3 backdrop-blur-md"
             >
-              <Activity size={22} className="animate-pulse drop-shadow-[0_0_8px_rgba(34,211,238,0.8)]" />
-              تشخيص سيارتي الذكي
-            </a>
+              <Activity size={22} />
+              AI Mechanic DZ — تشخيص سيارتي
+            </Link>
           </div>
         </div>
 

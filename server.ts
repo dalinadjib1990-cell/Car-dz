@@ -1,4 +1,6 @@
 import fs from 'fs';
+import net from 'net';
+import crypto from 'crypto';
 import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
@@ -746,6 +748,540 @@ ${JSON.stringify(activeItems.slice(0, 15).map((m: any) => ({ title: m.title, bra
     } catch (error) {
       console.error("Final Error from Gemini in smart-search:", error);
       res.status(500).json({ error: "حدث خطأ أثناء البحث الذكي." });
+    }
+  });
+
+  // =========================================================================
+  // AI Mechanic DZ: Real Wi-Fi ELM327 TCP Socket Bridge + Trilingual AI API
+  // =========================================================================
+  interface WifiObdSession {
+    socket: net.Socket;
+    host: string;
+    port: number;
+    buffer: string;
+    lastActive: number;
+    pendingResolve: ((value: string) => void) | null;
+    pendingReject: ((err: Error) => void) | null;
+    timeoutHandle: NodeJS.Timeout | null;
+  }
+
+  const wifiObdSessions = new Map<string, WifiObdSession>();
+
+  const closeWifiSession = (sessionId: string) => {
+    const sess = wifiObdSessions.get(sessionId);
+    if (!sess) return;
+    if (sess.timeoutHandle) clearTimeout(sess.timeoutHandle);
+    try { sess.socket.destroy(); } catch {}
+    wifiObdSessions.delete(sessionId);
+  };
+
+  setInterval(() => {
+    const now = Date.now();
+    for (const [id, sess] of wifiObdSessions.entries()) {
+      if (now - sess.lastActive > 10 * 60 * 1000) {
+        closeWifiSession(id);
+      }
+    }
+  }, 60 * 1000).unref();
+
+  app.post("/api/obd/wifi/connect", async (req, res) => {
+    try {
+      const host = String(req.body?.host || "192.168.0.10").trim();
+      const port = Number(req.body?.port || 35000);
+
+      if (!host || host === "169.254.169.254" || !/^[a-zA-Z0-9.\-:]+$/.test(host)) {
+        return res.status(400).json({ error: "عنوان IP أو المضيف غير صالح." });
+      }
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        return res.status(400).json({ error: "رقم المنفذ (Port) غير صالح." });
+      }
+
+      const isPrivateLan =
+        host.startsWith("192.168.") ||
+        host.startsWith("10.") ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+
+      const sessionId = crypto.randomUUID();
+      const socket = net.createConnection({ host, port });
+
+      let settled = false;
+      const connectTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try { socket.destroy(); } catch {}
+        res.status(504).json({
+          error: isPrivateLan
+            ? `العنوان ${host}:${port} شبكة Wi-Fi محلية داخل هاتفك، والخادم السحابي لا يرى شبكتك المحلية مباشرة. استخدم تبويب «ربط هاتف ثانٍ / جسر Wi-Fi (كود)» للاتصال الحقيقي فوراً.`
+            : `تعذر الوصول إلى جهاز ELM327 Wi-Fi على ${host}:${port}.`
+        });
+      }, isPrivateLan ? 2200 : 4500);
+
+      socket.on("connect", () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(connectTimer);
+        const sess: WifiObdSession = {
+          socket,
+          host,
+          port,
+          buffer: "",
+          lastActive: Date.now(),
+          pendingResolve: null,
+          pendingReject: null,
+          timeoutHandle: null,
+        };
+        socket.on("data", (chunk) => {
+          sess.lastActive = Date.now();
+          sess.buffer += chunk.toString("ascii");
+          if (sess.buffer.includes(">") && sess.pendingResolve) {
+            const out = sess.buffer.split(">")[0].trim();
+            sess.buffer = "";
+            if (sess.timeoutHandle) clearTimeout(sess.timeoutHandle);
+            const resolve = sess.pendingResolve;
+            sess.pendingResolve = null;
+            sess.pendingReject = null;
+            resolve(out);
+          }
+        });
+        socket.on("close", () => {
+          if (sess.pendingReject) sess.pendingReject(new Error("انقطع اتصال Wi-Fi ELM327."));
+          wifiObdSessions.delete(sessionId);
+        });
+        socket.on("error", (err) => {
+          if (sess.pendingReject) sess.pendingReject(err);
+          closeWifiSession(sessionId);
+        });
+        wifiObdSessions.set(sessionId, sess);
+        res.json({ sessionId, host, port, connected: true });
+      });
+
+      socket.on("error", (err: any) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(connectTimer);
+        res.status(502).json({
+          error: isPrivateLan
+            ? `فشل الوصول للعنوان المحلي ${host}:${port} من السحابة (${err?.code || "LAN"}). استخدم وضع «كود الربط بين جهازين / جسر Wi-Fi» المتاح في نفس الصفحة.`
+            : `فشل الاتصال بـ ${host}:${port} (${err?.code || err?.message || "خطأ شبكة"}).`
+        });
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "تعذر تهيئة اتصال Wi-Fi." });
+    }
+  });
+
+  app.post("/api/obd/wifi/command", async (req, res) => {
+    const sessionId = String(req.body?.sessionId || "");
+    const command = String(req.body?.command || "").trim();
+    const timeoutMs = Math.min(Math.max(Number(req.body?.timeoutMs || 4000), 500), 12000);
+
+    const sess = wifiObdSessions.get(sessionId);
+    if (!sess) {
+      return res.status(404).json({ error: "جلسة Wi-Fi غير موجودة أو انتهت صلاحيتها." });
+    }
+    if (!command || command.length > 64) {
+      return res.status(400).json({ error: "أمر OBD غير صالح." });
+    }
+
+    try {
+      const reply = await new Promise<string>((resolve, reject) => {
+        sess.buffer = "";
+        sess.pendingResolve = resolve;
+        sess.pendingReject = reject;
+        sess.lastActive = Date.now();
+        sess.timeoutHandle = setTimeout(() => {
+          const partial = sess.buffer.trim();
+          sess.pendingResolve = null;
+          sess.pendingReject = null;
+          sess.buffer = "";
+          if (partial) {
+            resolve(partial);
+          } else {
+            reject(new Error("انتهت مهلة انتظار استجابة وحدة التحكم ECU."));
+          }
+        }, timeoutMs);
+        sess.socket.write(`${command}\r`, "ascii");
+      });
+      res.json({ raw: reply });
+    } catch (err: any) {
+      res.status(504).json({ error: err?.message || "فشل إرسال الأمر للجهاز." });
+    }
+  });
+
+  app.post("/api/obd/wifi/disconnect", (req, res) => {
+    const sessionId = String(req.body?.sessionId || "");
+    closeWifiSession(sessionId);
+    res.json({ disconnected: true });
+  });
+
+  // =========================================================================
+  // AI Mechanic DZ: Real Cross-Device OBD2 Relay (Phone-to-Phone & Local Bridge)
+  // =========================================================================
+  interface RelayCommandItem {
+    commandId: string;
+    command: string;
+    resolve: (raw: string) => void;
+    reject: (err: Error) => void;
+    timer: NodeJS.Timeout;
+  }
+
+  interface RelayRoom {
+    code: string;
+    token: string;
+    label: string;
+    createdAt: number;
+    lastResponderSeen: number;
+    queue: { commandId: string; command: string }[];
+    inFlight: Map<string, RelayCommandItem>;
+    pollWaiter: ((item: { commandId: string; command: string } | null) => void) | null;
+    pollTimer: NodeJS.Timeout | null;
+  }
+
+  const relayRooms = new Map<string, RelayRoom>();
+
+  const cleanupRelayRoom = (code: string) => {
+    const room = relayRooms.get(code);
+    if (!room) return;
+    if (room.pollTimer) clearTimeout(room.pollTimer);
+    if (room.pollWaiter) room.pollWaiter(null);
+    for (const cmd of room.inFlight.values()) {
+      clearTimeout(cmd.timer);
+      cmd.reject(new Error("تم إغلاق جلسة الربط من الطرف الآخر."));
+    }
+    relayRooms.delete(code);
+  };
+
+  setInterval(() => {
+    const now = Date.now();
+    for (const [code, room] of relayRooms.entries()) {
+      if (now - room.lastResponderSeen > 10 * 60 * 1000) {
+        cleanupRelayRoom(code);
+      }
+    }
+  }, 60 * 1000).unref();
+
+  app.post("/api/obd/relay/register", (req, res) => {
+    const requestedCode = String(req.body?.code || "").replace(/\D/g, "").slice(0, 6);
+    const label = String(req.body?.label || "هاتف / جسر ELM327").slice(0, 80);
+
+    let code = requestedCode.length === 6 ? requestedCode : String(Math.floor(100000 + Math.random() * 900000));
+    while (relayRooms.has(code) && !requestedCode) {
+      code = String(Math.floor(100000 + Math.random() * 900000));
+    }
+    if (relayRooms.has(code)) {
+      cleanupRelayRoom(code);
+    }
+
+    const token = crypto.randomUUID();
+    const room: RelayRoom = {
+      code,
+      token,
+      label,
+      createdAt: Date.now(),
+      lastResponderSeen: Date.now(),
+      queue: [],
+      inFlight: new Map(),
+      pollWaiter: null,
+      pollTimer: null,
+    };
+    relayRooms.set(code, room);
+    res.json({ code, token, label });
+  });
+
+  app.get("/api/obd/relay/poll", (req, res) => {
+    const code = String(req.query.code || "").trim();
+    const token = String(req.query.token || "").trim();
+    const room = relayRooms.get(code);
+
+    if (!room || room.token !== token) {
+      return res.status(404).json({ error: "رمز الربط غير موجود أو منتهي الصلاحية." });
+    }
+
+    room.lastResponderSeen = Date.now();
+
+    if (room.queue.length > 0) {
+      const next = room.queue.shift()!;
+      return res.json(next);
+    }
+
+    if (room.pollWaiter) {
+      if (room.pollTimer) clearTimeout(room.pollTimer);
+      room.pollWaiter(null);
+      room.pollWaiter = null;
+    }
+
+    let responded = false;
+    room.pollWaiter = (item) => {
+      if (responded) return;
+      responded = true;
+      if (room.pollTimer) clearTimeout(room.pollTimer);
+      room.pollWaiter = null;
+      room.lastResponderSeen = Date.now();
+      res.json(item || { commandId: null, command: null });
+    };
+
+    room.pollTimer = setTimeout(() => {
+      if (room.pollWaiter) room.pollWaiter(null);
+    }, 12000);
+
+    req.on("close", () => {
+      if (!responded && room.pollTimer) clearTimeout(room.pollTimer);
+      if (room.pollWaiter) room.pollWaiter = null;
+    });
+  });
+
+  app.post("/api/obd/relay/respond", (req, res) => {
+    const code = String(req.body?.code || "").trim();
+    const token = String(req.body?.token || "").trim();
+    const commandId = String(req.body?.commandId || "").trim();
+    const raw = String(req.body?.raw ?? "");
+
+    const room = relayRooms.get(code);
+    if (!room || room.token !== token) {
+      return res.status(404).json({ error: "رمز الربط غير صالح." });
+    }
+    room.lastResponderSeen = Date.now();
+
+    const item = room.inFlight.get(commandId);
+    if (item) {
+      clearTimeout(item.timer);
+      room.inFlight.delete(commandId);
+      item.resolve(raw);
+    }
+    res.json({ ok: true });
+  });
+
+  app.post("/api/obd/relay/join", (req, res) => {
+    const code = String(req.body?.code || "").trim();
+    const room = relayRooms.get(code);
+    if (!room) {
+      return res.status(404).json({ error: "لم يتم العثور على جهاز بهذا الكود. افتح وضع المرسل على الهاتف الثاني أو شغّل الجسر أولاً." });
+    }
+    const ageMs = Date.now() - room.lastResponderSeen;
+    if (ageMs > 30_000) {
+      return res.status(410).json({ error: "الهاتف الثاني أو الجسر غير نشط حالياً. أعد تفعيله على الجهاز الآخر." });
+    }
+    res.json({ connected: true, code: room.code, label: room.label });
+  });
+
+  app.post("/api/obd/relay/command", async (req, res) => {
+    const code = String(req.body?.code || "").trim();
+    const command = String(req.body?.command || "").trim();
+    const timeoutMs = Math.min(Math.max(Number(req.body?.timeoutMs || 5000), 800), 12000);
+
+    const room = relayRooms.get(code);
+    if (!room) {
+      return res.status(404).json({ error: "انتهت جلسة الربط مع الجهاز الآخر." });
+    }
+    if (!command || command.length > 64) {
+      return res.status(400).json({ error: "أمر OBD غير صالح." });
+    }
+
+    const commandId = crypto.randomUUID();
+    try {
+      const reply = await new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          room.inFlight.delete(commandId);
+          reject(new Error(`لم يرد الجهاز الآخر على الأمر ${command} في الوقت المحدد.`));
+        }, timeoutMs);
+
+        room.inFlight.set(commandId, { commandId, command, resolve, reject, timer });
+
+        if (room.pollWaiter) {
+          const w = room.pollWaiter;
+          room.pollWaiter = null;
+          w({ commandId, command });
+        } else {
+          room.queue.push({ commandId, command });
+        }
+      });
+      res.json({ raw: reply });
+    } catch (err: any) {
+      res.status(504).json({ error: err?.message || "تعذر استلام الرد عبر الجسر." });
+    }
+  });
+
+  app.post("/api/obd/relay/disconnect", (req, res) => {
+    const code = String(req.body?.code || "").trim();
+    cleanupRelayRoom(code);
+    res.json({ disconnected: true });
+  });
+
+  // Trilingual AI Mechanic DZ Diagnostic Engine
+  app.post("/api/gemini/mechanic-diagnose", async (req, res) => {
+    try {
+      const keys = getGeminiKeys();
+      let lastError: any = null;
+      const {
+        vehicle,
+        confirmedDtcs,
+        pendingDtcs,
+        permanentDtcs,
+        freezeFrame,
+        liveSnapshot,
+        glossaryTerms,
+        pricingMatches,
+      } = req.body;
+
+      const confirmedList = Array.isArray(confirmedDtcs) ? confirmedDtcs : [];
+      const pendingList = Array.isArray(pendingDtcs) ? pendingDtcs : [];
+      const permanentList = Array.isArray(permanentDtcs) ? permanentDtcs : [];
+
+      if (confirmedList.length === 0 && pendingList.length === 0 && permanentList.length === 0) {
+        return res.status(400).json({ error: "لا توجد أكواد أعطال لتحليلها. اقرأ الأكواد من السيارة أو أضف كوداً يدوياً أولاً." });
+      }
+
+      const systemInstruction = `أنت رئيس مهندسي تشخيص الأعطال والكهرباء الميكانيكية في منصة AI Mechanic DZ الجزائرية.
+مهمتك تحليل أكواد الأعطال (المؤكدة vs المعلقة/الدائمة) وإطار التجميد Freeze Frame والبيانات الحية بدقة علمية صارمة:
+
+قواعد إلزامية لا تقبل التنازل:
+1. اللغات الثلاث لكل عطل:
+   - darijaExplanation: شرح عملي بالدارجة الجزائرية الأصيلة بمصطلحات الميكانيكيين في الجزائر (مثل: كاتليزار، بابيو، ديبيمتر، لابوبين، سوند لامبدا، فان EGR، بومبو، تيرموسطا، فاب، إلخ).
+   - arabicExplanation: شرح تقني واضح بالعربية الفصحى.
+   - frenchExplanation: Explication technique précise en français automobile (capteurs, faisceau, calculateur ECU, valeurs de référence).
+2. التمييز الصارم:
+   - افصل بين الأكواد المؤكدة (Confirmed) والاحتمالات التشخيصية، ولا تدّعِ أن OBD-II يكشف الأعطال الميكانيكية البحتة غير الإلكترونية (مثل تآكل قرص الأمبرياج أو السيسبونسيو أو المكابح) إلا كاحتمال يحتاج فحصاً ميدانياً بالعين/اليد.
+3. التسعير الواقعي في الجزائر (بالدينار الجزائري دج):
+   - إذا وُجدت أسعار مطابقة في pricingMatches المرسلة، اعتمد عليها حرفياً مع ذكر أنها من قاعدة الأسعار.
+   - إذا لم يوجد سعر مطابق في pricingMatches، لا تخترع سعراً وكأنه مؤكد: اذكر "السعر غير مسجل في قاعدة الأسعار المحلية لهذا الموديل حالياً" وقدم تقديراً تقريبياً غير ملزم في حقل partsCostText/laborCostText مع تنبيه صريح.
+4. لكل عطل أعطِ:
+   - severityLevel من 1 إلى 4 (1: بسيط، 2: متوسط، 3: مرتفع يتطلب فحصاً قريباً، 4: خطير قد يتلف المحرك أو يهدد السلامة).
+   - driveSafety: "safe" | "caution" | "stop_immediately".
+   - confidencePercent (رقم 0-100) مع توضيح أنها نسبة تقديرية غير قاطعة دون فحص ميداني.`;
+
+      const responseSchema = {
+        type: Type.OBJECT,
+        properties: {
+          overallVerdictDarija: { type: Type.STRING },
+          overallVerdictArabic: { type: Type.STRING },
+          overallVerdictFrench: { type: Type.STRING },
+          confirmedVsProbabilitiesNote: { type: Type.STRING },
+          mechanicalLimitationsNote: { type: Type.STRING },
+          diagnoses: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                code: { type: Type.STRING },
+                codeCategory: { type: Type.STRING },
+                faultName: { type: Type.STRING },
+                darijaExplanation: { type: Type.STRING },
+                arabicExplanation: { type: Type.STRING },
+                frenchExplanation: { type: Type.STRING },
+                probableCauses: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      cause: { type: Type.STRING },
+                      probability: { type: Type.NUMBER },
+                      note: { type: Type.STRING },
+                    },
+                    required: ["cause", "probability", "note"],
+                  },
+                },
+                partsToCheck: { type: Type.ARRAY, items: { type: Type.STRING } },
+                confirmationTests: { type: Type.ARRAY, items: { type: Type.STRING } },
+                proposedFix: { type: Type.STRING },
+                severityLevel: { type: Type.NUMBER },
+                driveSafety: { type: Type.STRING },
+                driveSafetyNote: { type: Type.STRING },
+                partsCostText: { type: Type.STRING },
+                laborCostText: { type: Type.STRING },
+                repairDuration: { type: Type.STRING },
+                confidencePercent: { type: Type.NUMBER },
+                confidenceDisclaimer: { type: Type.STRING },
+                pricingNote: { type: Type.STRING },
+              },
+              required: [
+                "code", "codeCategory", "faultName",
+                "darijaExplanation", "arabicExplanation", "frenchExplanation",
+                "probableCauses", "partsToCheck", "confirmationTests",
+                "proposedFix", "severityLevel", "driveSafety", "driveSafetyNote",
+                "partsCostText", "laborCostText", "repairDuration",
+                "confidencePercent", "confidenceDisclaimer", "pricingNote"
+              ],
+            },
+          },
+        },
+        required: [
+          "overallVerdictDarija",
+          "overallVerdictArabic",
+          "overallVerdictFrench",
+          "confirmedVsProbabilitiesNote",
+          "mechanicalLimitationsNote",
+          "diagnoses",
+        ],
+      };
+
+      const promptPayload = `معلومات السيارة:
+${JSON.stringify(vehicle || {})}
+
+الأكواد المؤكدة (Confirmed DTCs - Mode 03):
+${JSON.stringify(confirmedList)}
+
+الأكواد المعلقة (Pending DTCs - Mode 07):
+${JSON.stringify(pendingList)}
+
+الأكواد الدائمة (Permanent DTCs - Mode 0A):
+${JSON.stringify(permanentList)}
+
+بيانات إطار التجميد الحقيقية (Freeze Frame - Mode 02):
+${JSON.stringify(freezeFrame || null)}
+
+آخر قراءات الحساسات الحية (Live Data غير المختلقة):
+${JSON.stringify(liveSnapshot || null)}
+
+قاموس المصطلحات الجزائرية المرجعي:
+${JSON.stringify((Array.isArray(glossaryTerms) ? glossaryTerms : []).slice(0, 20))}
+
+الأسعار المسجلة فعلياً في قاعدة الأسعار لهذه السيارة/الولاية:
+${JSON.stringify((Array.isArray(pricingMatches) ? pricingMatches : []).slice(0, 15))}`;
+
+      const shuffledKeys = [...keys].sort(() => Math.random() - 0.5);
+      const modelsToTry = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
+      let isRateLimited = false;
+
+      for (let i = 0; i < shuffledKeys.length; i++) {
+        for (const modelName of modelsToTry) {
+          try {
+            const ai = new GoogleGenAI({
+              apiKey: shuffledKeys[i],
+              httpOptions: {
+                headers: { "User-Agent": "aistudio-build" },
+              },
+            });
+
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents: promptPayload,
+              config: {
+                systemInstruction,
+                responseMimeType: "application/json",
+                responseSchema,
+                ...(modelName === "gemini-4-hydrogen" ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+              },
+            });
+
+            const raw = (response.text || "").trim();
+            if (!raw) throw new Error("Empty response");
+            return res.json(JSON.parse(raw));
+          } catch (error: any) {
+            lastError = error;
+            if (error?.message?.includes("429") || error?.message?.includes("Quota exceeded") || error?.status === "RESOURCE_EXHAUSTED") {
+              isRateLimited = true;
+            }
+          }
+        }
+      }
+
+      if (isRateLimited) {
+        return res.status(429).json({ error: "عذراً، تم تجاوز الحد المسموح به للطلبات المجانية في الوقت الحالي." });
+      }
+      throw lastError || new Error("جميع مفاتيح API فشلت");
+    } catch (error) {
+      console.error("Final Error in mechanic-diagnose:", error);
+      res.status(500).json({ error: "حدث خطأ أثناء تحليل الأعطال بالذكاء الاصطناعي." });
     }
   });
 

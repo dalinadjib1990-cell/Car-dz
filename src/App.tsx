@@ -14,6 +14,7 @@ import Profile from './pages/Profile';
 import Messages from './pages/Messages';
 import Admin from './pages/Admin';
 import PrivacyPolicy from './pages/PrivacyPolicy';
+import AiMechanicPage from './modules/ai-mechanic/AiMechanicPage';
 import FloatingChatBubble from './components/FloatingChatBubble';
 import { useAuth } from './hooks/useAuth';
 import { AuthProvider } from './context/AuthContext';
@@ -64,7 +65,7 @@ function AppContent() {
   return (
     <Router>
       <ScrollToTop />
-      <BackgroundSlider />
+      <div className="no-print"><BackgroundSlider /></div>
       <div className="min-h-screen flex flex-col w-full text-white bg-transparent" dir="rtl">
         <SecurityMonitor />
         <AgreementModal />
@@ -80,12 +81,13 @@ function AppContent() {
             <Route path="/messages" element={<Messages />} />
             <Route path="/admin" element={<Admin />} />
             <Route path="/privacy-policy" element={<PrivacyPolicy />} />
+            <Route path="/ai-mechanic" element={<AiMechanicPage />} />
           </Routes>
         </main>
-        {!isWidget && <FloatingChatBubble />}
-        {!isWidget && <MobileNav />}
+        {!isWidget && <div className="no-print"><FloatingChatBubble /></div>}
+        {!isWidget && <div className="no-print"><MobileNav /></div>}
         {!isWidget && (
-<footer className="bg-black/40 backdrop-blur-md border-t border-white/10 py-12 hidden md:block">
+<footer className="no-print bg-black/40 backdrop-blur-md border-t border-white/10 py-12 hidden md:block">
           <div className="max-w-7xl mx-auto px-4 grid grid-cols-1 md:grid-cols-4 gap-12">
             <div className="space-y-4">
               <div className="flex items-center gap-2">
@@ -108,6 +110,7 @@ function AppContent() {
                   <li><Link to="/admin" className="text-brand-green font-black">لوحة المسؤول (Admin)</Link></li>
                 )}
                 <li><Link to="/" className="hover:text-brand-green transition-colors">عن المنصة</Link></li>
+                <li><Link to="/ai-mechanic" className="hover:text-cyan-400 transition-colors">AI Mechanic DZ (تشخيص OBD2)</Link></li>
                 <li><a href="#" className="hover:text-brand-green transition-colors">شروط الاستخدام</a></li>
                 <li><Link to="/privacy-policy" className="hover:text-brand-green transition-colors">سياسة الخصوصية</Link></li>
                 <li><a href="#" className="hover:text-brand-green transition-colors">اتصل بنا</a></li>
