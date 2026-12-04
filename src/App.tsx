@@ -15,6 +15,12 @@ import Messages from './pages/Messages';
 import Admin from './pages/Admin';
 import PrivacyPolicy from './pages/PrivacyPolicy';
 import AiMechanicPage from './modules/ai-mechanic/AiMechanicPage';
+import SparePartsMarket from './pages/parts/SparePartsMarket';
+import PostSparePart from './pages/parts/PostSparePart';
+import SparePartDetails from './pages/parts/SparePartDetails';
+import SellerShopSetup from './pages/parts/SellerShopSetup';
+import PartRequestsPage from './pages/parts/PartRequestsPage';
+import PartMessagesPage from './pages/parts/PartMessagesPage';
 import FloatingChatBubble from './components/FloatingChatBubble';
 import { useAuth } from './hooks/useAuth';
 import { AuthProvider } from './context/AuthContext';
@@ -23,6 +29,117 @@ import { SecurityMonitor } from './components/SecurityMonitor';
 import { securityService, SecurityEvent } from './services/securityService';
 import { ShieldAlert } from 'lucide-react';
 import { toast } from 'sonner';
+import { collection, query, where, onSnapshot } from 'firebase/firestore';
+import { db } from './lib/firebase';
+import { subscribePartMessages } from './services/partsService';
+import { notifyIncomingMessage } from './services/notificationService';
+
+function GlobalMessageNotifier() {
+  const { user } = useAuth();
+  const carsInitRef = React.useRef(false);
+  const partsInitRef = React.useRef(false);
+  const seenPartMsgIdsRef = React.useRef<Set<string>>(new Set());
+  const prevChatStateRef = React.useRef<Record<string, string>>({});
+
+  // 1. Car Market incoming message alerts (distinct Car sound + background notification)
+  React.useEffect(() => {
+    carsInitRef.current = false;
+    prevChatStateRef.current = {};
+    if (!user?.uid) return;
+
+    const q = query(collection(db, 'chats'), where('participants', 'array-contains', user.uid));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        if (!carsInitRef.current) {
+          snap.docs.forEach((d) => {
+            const data = d.data();
+            prevChatStateRef.current[d.id] = `${data.lastMessage || ''}_${data.lastSenderId || ''}_${data.unreadCount?.[user.uid] || 0}`;
+          });
+          carsInitRef.current = true;
+          return;
+        }
+
+        snap.docChanges().forEach((change) => {
+          if (change.type === 'added' || change.type === 'modified') {
+            const data = change.doc.data();
+            const sig = `${data.lastMessage || ''}_${data.lastSenderId || ''}_${data.unreadCount?.[user.uid] || 0}`;
+            const prevSig = prevChatStateRef.current[change.doc.id];
+            prevChatStateRef.current[change.doc.id] = sig;
+
+            if (
+              prevSig !== sig &&
+              data.lastMessage &&
+              data.lastSenderId &&
+              data.lastSenderId !== user.uid &&
+              (data.unreadCount?.[user.uid] || 0) > 0
+            ) {
+              const title = `رسالة جديدة في سوق السيارات — ${data.adTitle || 'Market Auto DZ'}`;
+              const body = String(data.lastMessage);
+              notifyIncomingMessage({
+                market: 'cars',
+                title,
+                body,
+                url: `/messages?chatId=${change.doc.id}`,
+                tag: `cars-${change.doc.id}`,
+              });
+              if (document.visibilityState === 'visible') {
+                toast.info(title, { description: body });
+              }
+            }
+          }
+        });
+      },
+      () => {}
+    );
+
+    return () => unsub();
+  }, [user?.uid]);
+
+  // 2. Spare Parts Sub-Market incoming message alerts (distinct Parts sound + background notification)
+  React.useEffect(() => {
+    partsInitRef.current = false;
+    seenPartMsgIdsRef.current = new Set();
+    if (!user?.uid) return;
+
+    const unsub = subscribePartMessages(user.uid, (msgs) => {
+      if (!partsInitRef.current) {
+        msgs.forEach((m) => seenPartMsgIdsRef.current.add(m.id));
+        partsInitRef.current = true;
+        return;
+      }
+
+      const newlyArrived = msgs.filter(
+        (m) =>
+          !seenPartMsgIdsRef.current.has(m.id) &&
+          m.senderId !== user.uid &&
+          !(m.readBy || []).includes(user.uid)
+      );
+
+      msgs.forEach((m) => seenPartMsgIdsRef.current.add(m.id));
+
+      if (newlyArrived.length > 0) {
+        const latest = newlyArrived[newlyArrived.length - 1];
+        const title = `رسالة قطع غيار من ${latest.senderName || 'بائع'}`;
+        const body = `${latest.partTitle}: ${latest.text || 'مرفق جديد'}`;
+        notifyIncomingMessage({
+          market: 'parts',
+          title,
+          body,
+          url: '/parts/messages',
+          tag: `parts-${latest.threadId}`,
+        });
+        if (document.visibilityState === 'visible') {
+          toast.info(title, { description: body });
+        }
+      }
+    });
+
+    return () => unsub();
+  }, [user?.uid]);
+
+  return null;
+}
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -65,6 +182,7 @@ function AppContent() {
   return (
     <Router>
       <ScrollToTop />
+      <GlobalMessageNotifier />
       <div className="no-print"><BackgroundSlider /></div>
       <div className="min-h-screen flex flex-col w-full text-white bg-transparent" dir="rtl">
         <SecurityMonitor />
@@ -82,6 +200,13 @@ function AppContent() {
             <Route path="/admin" element={<Admin />} />
             <Route path="/privacy-policy" element={<PrivacyPolicy />} />
             <Route path="/ai-mechanic" element={<AiMechanicPage />} />
+            <Route path="/parts" element={<SparePartsMarket />} />
+            <Route path="/parts/post" element={<PostSparePart />} />
+            <Route path="/parts/seller" element={<SellerShopSetup />} />
+            <Route path="/parts/shops" element={<SellerShopSetup />} />
+            <Route path="/parts/requests" element={<PartRequestsPage />} />
+            <Route path="/parts/messages" element={<PartMessagesPage />} />
+            <Route path="/parts/:id" element={<SparePartDetails />} />
           </Routes>
         </main>
         {!isWidget && <div className="no-print"><FloatingChatBubble /></div>}
@@ -109,7 +234,8 @@ function AppContent() {
                 {isAdmin && (
                   <li><Link to="/admin" className="text-brand-green font-black">لوحة المسؤول (Admin)</Link></li>
                 )}
-                <li><Link to="/" className="hover:text-brand-green transition-colors">عن المنصة</Link></li>
+                <li><Link to="/" className="hover:text-brand-green transition-colors">سوق السيارات</Link></li>
+                <li><Link to="/parts" className="text-amber-400 font-bold hover:text-amber-300 transition-colors">سوق قطع الغيار MARKET AUTO DZ</Link></li>
                 <li><Link to="/ai-mechanic" className="hover:text-cyan-400 transition-colors">AI Mechanic DZ (تشخيص OBD2)</Link></li>
                 <li><a href="#" className="hover:text-brand-green transition-colors">شروط الاستخدام</a></li>
                 <li><Link to="/privacy-policy" className="hover:text-brand-green transition-colors">سياسة الخصوصية</Link></li>

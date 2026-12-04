@@ -125,6 +125,107 @@
         "timestamp": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "type", "description", "timestamp"]
+    },
+    "spare_part": {
+      "title": "Spare Part Listing",
+      "description": "Auto spare part advertisement strictly separated from full car ads.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "partName": { "type": "string" },
+        "categoryId": { "type": "string" },
+        "brand": { "type": "string" },
+        "model": { "type": "string" },
+        "yearFrom": { "type": "number" },
+        "yearTo": { "type": "number" },
+        "engineType": { "type": "string" },
+        "oemNumber": { "type": "string" },
+        "condition": { "type": "string", "enum": ["جديد أصلي", "جديد بديل", "مستعمل", "مجدد"] },
+        "price": { "type": "number" },
+        "wilaya": { "type": "string" },
+        "commune": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "sold"] }
+      },
+      "required": ["userId", "partName", "categoryId", "brand", "price", "wilaya", "condition", "status"]
+    },
+    "part_category": {
+      "title": "Part Category",
+      "description": "Spare parts category metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "nameAr": { "type": "string" },
+        "nameFr": { "type": "string" }
+      },
+      "required": ["id", "nameAr", "nameFr"]
+    },
+    "vehicle_compatibility": {
+      "title": "Vehicle Compatibility",
+      "description": "Maps spare parts and OEM numbers to compatible vehicles and engines.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "oemNumber": { "type": "string" },
+        "partName": { "type": "string" },
+        "brand": { "type": "string" },
+        "model": { "type": "string" },
+        "engineType": { "type": "string" }
+      },
+      "required": ["partName", "brand", "model"]
+    },
+    "part_message": {
+      "title": "Part Message",
+      "description": "Direct buyer-seller message for a spare part.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "threadId": { "type": "string" },
+        "partId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "text": { "type": "string" }
+      },
+      "required": ["threadId", "partId", "senderId", "text"]
+    },
+    "seller_profile": {
+      "title": "Spare Parts Seller Profile",
+      "description": "Individual or business profile for spare parts sellers.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "accountType": { "type": "string" },
+        "wilaya": { "type": "string" },
+        "isVerified": { "type": "boolean" }
+      },
+      "required": ["uid", "displayName", "accountType", "wilaya"]
+    },
+    "part_request": {
+      "title": "Missing Part Request",
+      "description": "Buyer request for a spare part not yet listed.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "partName": { "type": "string" },
+        "brand": { "type": "string" },
+        "wilaya": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "fulfilled"] }
+      },
+      "required": ["userId", "partName", "brand", "wilaya", "status"]
+    },
+    "part_review": {
+      "title": "Seller Review",
+      "description": "Buyer rating and review for a spare parts seller.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "sellerId": { "type": "string" },
+        "reviewerId": { "type": "string" },
+        "rating": { "type": "number" },
+        "comment": { "type": "string" }
+      },
+      "required": ["sellerId", "reviewerId", "rating", "comment"]
     }
   },
   "firestore": {
@@ -133,6 +234,13 @@
     "/chats/{chatId}": { "schema": "chat", "description": "Conversations" },
     "/messages/{messageId}": { "schema": "message", "description": "Chat messages" },
     "/comments/{commentId}": { "schema": "comment", "description": "Ad comments" },
-    "/security_events/{eventId}": { "schema": "security_event", "description": "Security alerts and logs" }
+    "/security_events/{eventId}": { "schema": "security_event", "description": "Security alerts and logs" },
+    "/spare_parts/{partId}": { "schema": "spare_part", "description": "Spare part advertisements" },
+    "/part_categories/{categoryId}": { "schema": "part_category", "description": "Spare part categories" },
+    "/vehicle_compatibility/{compatId}": { "schema": "vehicle_compatibility", "description": "Vehicle part compatibility records" },
+    "/part_messages/{msgId}": { "schema": "part_message", "description": "Spare parts buyer-seller messages" },
+    "/seller_profiles/{sellerId}": { "schema": "seller_profile", "description": "Spare parts individual & shop profiles" },
+    "/part_requests/{requestId}": { "schema": "part_request", "description": "Missing spare part buyer requests" },
+    "/part_reviews/{reviewId}": { "schema": "part_review", "description": "Spare parts seller reviews" }
   }
 }

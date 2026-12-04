@@ -4,7 +4,7 @@ import { db } from '../lib/firebase';
 import { Ad } from '../types';
 import Hero from '../components/Hero';
 import { AdCard } from '../components/AdCard';
-import { ArrowRight, Star, ShieldCheck, Zap, Shield } from 'lucide-react';
+import { ArrowRight, ArrowLeft, Star, ShieldCheck, Zap, Shield, Car, Wrench, Store, FileQuestion } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { Link } from 'react-router-dom';
 import { getStoredLocalAds, mergeAndDeduplicateAds } from '../utils/adUtils';
@@ -80,7 +80,66 @@ export default function Home() {
           </h3>
         </div>
       </div>
-      <Hero />
+
+      {/* Dual Market Entry Switcher: Cars Market vs Spare Parts Market */}
+      <section className="max-w-7xl mx-auto px-4 !mt-8">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <a
+            href="#cars-market-hero"
+            className="glass-card p-5 sm:p-6 border-2 border-brand-green/60 bg-gradient-to-br from-brand-green/15 via-black/40 to-black/60 flex items-center justify-between gap-4 hover:border-brand-green transition-all group"
+          >
+            <div className="flex items-center gap-4 text-right">
+              <div className="w-14 h-14 rounded-2xl bg-brand-green text-white flex items-center justify-center shrink-0 shadow-lg shadow-brand-green/25 group-hover:scale-105 transition-transform">
+                <Car size={28} />
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-lg sm:text-xl font-black text-white">سوق السيارات</h3>
+                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-brand-green/20 text-brand-green border border-brand-green/35">
+                    نشط الآن
+                  </span>
+                </div>
+                <p className="text-xs text-white/65 leading-relaxed">
+                  بيع وشراء السيارات الكاملة في 58 ولاية مع تحليل السوق والبحث الذكي.
+                </p>
+              </div>
+            </div>
+            <ArrowLeft className="text-brand-green shrink-0 group-hover:-translate-x-1 transition-transform" size={20} />
+          </a>
+
+          <Link
+            to="/parts"
+            className="glass-card p-5 sm:p-6 border-2 border-amber-500/45 bg-gradient-to-br from-amber-500/15 via-[#120e07]/85 to-black/70 flex items-center justify-between gap-4 hover:border-amber-400 transition-all group shadow-lg shadow-amber-500/10"
+          >
+            <div className="flex items-center gap-4 text-right">
+              <div className="w-14 h-14 rounded-2xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0 shadow-lg shadow-amber-500/25 group-hover:scale-105 transition-transform">
+                <Wrench size={28} />
+              </div>
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-lg sm:text-xl font-black text-white">سوق قطع الغيار MARKET AUTO DZ</h3>
+                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-500/25 text-amber-300 border border-amber-400/35">
+                    جديد
+                  </span>
+                </div>
+                <p className="text-xs text-white/70 leading-relaxed">
+                  قسم مستقل لقطع الغيار الجديدة والمستعملة، المحلات ولاكاس، مقارنة الأسعار، والبحث برقم OEM.
+                </p>
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-[10px] font-bold text-amber-300/90">
+                  <span className="inline-flex items-center gap-1"><Store size={11} /> المحلات والبائعين</span>
+                  <span>•</span>
+                  <span className="inline-flex items-center gap-1"><FileQuestion size={11} /> اطلب قطعة</span>
+                </div>
+              </div>
+            </div>
+            <ArrowLeft className="text-amber-400 shrink-0 group-hover:-translate-x-1 transition-transform" size={20} />
+          </Link>
+        </div>
+      </section>
+
+      <div id="cars-market-hero">
+        <Hero />
+      </div>
 
       {/* Features Section */}
       <section className="max-w-7xl mx-auto px-4 grid grid-cols-1 md:grid-cols-3 gap-8">

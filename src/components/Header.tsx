@@ -1,16 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Car, User, LogOut, PlusSquare, MessageSquare, Search, Shield, Activity } from 'lucide-react';
+import { Car, User, LogOut, PlusSquare, MessageSquare, Search, Shield, Activity, Wrench, Bell } from 'lucide-react';
 import { auth, db } from '../lib/firebase';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { useAuth } from '../hooks/useAuth';
 import MarketAnalysisPopup from './MarketAnalysisPopup';
+import NotificationSettingsModal from './NotificationSettingsModal';
 import { LineChart as LineChartIcon } from 'lucide-react';
 import { Chat } from '../types';
 
 export default function Header() {
   const { user, profile, isAdmin, logout } = useAuth();
   const [showMarketAnalysis, setShowMarketAnalysis] = useState(false);
+  const [showNotifSettings, setShowNotifSettings] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const navigate = useNavigate();
 
@@ -97,10 +99,10 @@ export default function Header() {
           </div>
         </Link>
 
-        <nav className="hidden md:flex items-center gap-8">
-          <Link to="/" className="text-sm font-medium hover:text-brand-green transition-colors">الرئيسية</Link>
-          <Link to="/search" className="text-sm font-medium hover:text-brand-green transition-colors">البحث</Link>
-          <Link to="/verified" className="text-sm font-medium hover:text-brand-green transition-colors">سيارات موثوقة</Link>
+        <nav className="hidden md:flex items-center gap-4 lg:gap-6">
+          <Link to="/" className="text-sm font-medium hover:text-brand-green transition-colors whitespace-nowrap">الرئيسية</Link>
+          <Link to="/search" className="text-sm font-medium hover:text-brand-green transition-colors whitespace-nowrap">البحث</Link>
+          <Link to="/verified" className="text-sm font-medium hover:text-brand-green transition-colors whitespace-nowrap">سيارات موثوقة</Link>
           <button 
             onClick={() => setShowMarketAnalysis(true)}
             className="flex items-center gap-2 text-sm font-bold text-emerald-400 hover:text-emerald-300 transition-colors drop-shadow-[0_0_8px_rgba(16,185,129,0.5)] bg-emerald-400/10 px-3 py-1.5 rounded-full border border-emerald-400/20 whitespace-nowrap"
@@ -109,15 +111,31 @@ export default function Header() {
             تحليل السوق
           </button>
           <Link
-            to="/ai-mechanic"
-            className="flex items-center gap-2 text-sm font-bold text-cyan-400 hover:text-cyan-300 transition-colors bg-cyan-400/10 px-3 py-1.5 rounded-full border border-cyan-400/20 whitespace-nowrap"
+            to="/parts"
+            className="flex items-center gap-2 text-xs lg:text-sm font-black text-amber-300 hover:text-amber-200 transition-colors bg-amber-500/15 px-3 py-1.5 rounded-full border border-amber-400/35 whitespace-nowrap shadow-sm shadow-amber-500/10"
           >
-            <Activity className="w-4 h-4" />
-            تشخيص سيارتي (AI Mechanic)
+            <Wrench size={16} />
+            <span>سوق قطع الغيار</span>
           </Link>
         </nav>
 
         <div className="flex items-center gap-2 sm:gap-4">
+          <Link
+            to="/parts"
+            className="md:hidden flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-amber-500/15 border border-amber-400/35 text-amber-300 text-[11px] font-black whitespace-nowrap"
+            title="سوق قطع الغيار MARKET AUTO DZ"
+          >
+            <Wrench size={15} />
+            <span>قطع الغيار</span>
+          </Link>
+          <button
+            type="button"
+            onClick={() => setShowNotifSettings(true)}
+            className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-emerald-300 transition-colors"
+            title="إعدادات الصوت وإشعارات الرسائل"
+          >
+            <Bell size={18} />
+          </button>
           {user ? (
             <>
               <button onClick={(e) => { e.preventDefault(); window.dispatchEvent(new CustomEvent('open-chat-bubble')); }} className="p-2 hover:bg-white/5 rounded-full transition-colors relative hidden xs:flex">
@@ -174,6 +192,7 @@ export default function Header() {
         </div>
       </div>
       <MarketAnalysisPopup isOpen={showMarketAnalysis} onClose={() => setShowMarketAnalysis(false)} />
+      <NotificationSettingsModal isOpen={showNotifSettings} onClose={() => setShowNotifSettings(false)} />
     </header>
   );
 }

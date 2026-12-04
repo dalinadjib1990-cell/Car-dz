@@ -3,19 +3,23 @@ import { collection, query, orderBy, limit, getDocs, deleteDoc, doc, updateDoc, 
 import { db } from '../lib/firebase';
 import { useAuth } from '../hooks/useAuth';
 import { Navigate } from 'react-router-dom';
-import { Users, Car, AlertTriangle, Trash2, CheckCircle, XCircle, Shield, ShieldAlert, History } from 'lucide-react';
+import { Users, Car, AlertTriangle, Trash2, CheckCircle, XCircle, Shield, ShieldAlert, History, Wrench, BadgeCheck } from 'lucide-react';
 import { Ad, UserProfile } from '../types';
+import { SellerProfile, SparePart } from '../types/parts';
 import { securityService, SecurityEvent } from '../services/securityService';
 import { autoDeleteChatsForAd } from '../services/chatService';
+import { subscribeSellerProfiles, subscribeSpareParts, toggleSellerVerification, deleteSparePart } from '../services/partsService';
 import { toast } from 'sonner';
 
 export default function Admin() {
   const { user, profile, isAdmin, loading: authLoading } = useAuth();
   const [ads, setAds] = useState<Ad[]>([]);
   const [users, setUsers] = useState<UserProfile[]>([]);
+  const [partSellers, setPartSellers] = useState<SellerProfile[]>([]);
+  const [spareParts, setSpareParts] = useState<SparePart[]>([]);
   const [securityEvents, setSecurityEvents] = useState<SecurityEvent[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'ads' | 'users' | 'security'>('ads');
+  const [activeTab, setActiveTab] = useState<'ads' | 'users' | 'parts' | 'security'>('ads');
 
   useEffect(() => {
     if (authLoading || !isAdmin || !user) return;
@@ -42,7 +46,14 @@ export default function Admin() {
       setSecurityEvents(events);
     });
 
-    return () => unsubscribeSecurity();
+    const unsubPartSellers = subscribeSellerProfiles(setPartSellers);
+    const unsubSpareParts = subscribeSpareParts(setSpareParts);
+
+    return () => {
+      unsubscribeSecurity();
+      unsubPartSellers();
+      unsubSpareParts();
+    };
   }, [isAdmin, authLoading, user]);
 
   if (authLoading) {
@@ -119,24 +130,32 @@ export default function Admin() {
           <p className="text-white/40">إدارة الإعلانات، المستخدمين، وحماية المنصة</p>
         </div>
         
-        <div className="flex bg-white/5 p-1 rounded-xl">
+        <div className="flex flex-wrap bg-white/5 p-1 rounded-xl gap-1">
           <button 
             onClick={() => setActiveTab('ads')}
-            className={`flex items-center gap-2 px-6 py-2.5 rounded-lg text-sm font-bold transition-all ${activeTab === 'ads' ? 'bg-brand-green text-white shadow-lg' : 'text-white/40 hover:text-white'}`}
+            className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-bold transition-all ${activeTab === 'ads' ? 'bg-brand-green text-white shadow-lg' : 'text-white/40 hover:text-white'}`}
           >
             <Car size={18} />
             الإعلانات
           </button>
           <button 
             onClick={() => setActiveTab('users')}
-            className={`flex items-center gap-2 px-6 py-2.5 rounded-lg text-sm font-bold transition-all ${activeTab === 'users' ? 'bg-brand-green text-white shadow-lg' : 'text-white/40 hover:text-white'}`}
+            className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-bold transition-all ${activeTab === 'users' ? 'bg-brand-green text-white shadow-lg' : 'text-white/40 hover:text-white'}`}
           >
             <Users size={18} />
             المستخدمين
           </button>
           <button 
+            onClick={() => setActiveTab('parts')}
+            className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-bold transition-all ${activeTab === 'parts' ? 'bg-amber-500 text-slate-950 shadow-lg' : 'text-white/40 hover:text-white'}`}
+          >
+            <Wrench size={18} />
+            سوق قطع الغيار
+            {spareParts.some(p => (p.reportsCount || 0) > 0) && <span className="w-2 h-2 bg-brand-red rounded-full animate-pulse"></span>}
+          </button>
+          <button 
             onClick={() => setActiveTab('security')}
-            className={`flex items-center gap-2 px-6 py-2.5 rounded-lg text-sm font-bold transition-all ${activeTab === 'security' ? 'bg-brand-red text-white shadow-lg' : 'text-white/40 hover:text-white'}`}
+            className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-bold transition-all ${activeTab === 'security' ? 'bg-brand-red text-white shadow-lg' : 'text-white/40 hover:text-white'}`}
           >
             <ShieldAlert size={18} />
             التنبيهات الأمنية
@@ -253,6 +272,91 @@ export default function Admin() {
                 ))}
               </tbody>
             </table>
+          </div>
+        ) : activeTab === 'parts' ? (
+          <div className="p-6 space-y-8">
+            <div className="space-y-4">
+              <h3 className="text-lg font-black text-amber-300 flex items-center gap-2">
+                <BadgeCheck size={20} />
+                توثيق بائعي ومحلات قطع الغيار ({partSellers.length})
+              </h3>
+              {partSellers.length === 0 ? (
+                <p className="text-sm text-white/45">لا توجد حسابات بائعين مسجلة في قسم قطع الغيار بعد.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-right text-sm">
+                    <thead className="bg-white/5 border-b border-white/10">
+                      <tr>
+                        <th className="px-4 py-3 font-bold">البائع / المحل</th>
+                        <th className="px-4 py-3 font-bold">النشاط</th>
+                        <th className="px-4 py-3 font-bold">الولاية والهاتف</th>
+                        <th className="px-4 py-3 font-bold">الحالة</th>
+                        <th className="px-4 py-3 font-bold">توثيق</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {partSellers.map((seller) => (
+                        <tr key={seller.id}>
+                          <td className="px-4 py-3 font-bold">{seller.shopName || seller.displayName}</td>
+                          <td className="px-4 py-3 text-xs text-white/65">{seller.accountType}</td>
+                          <td className="px-4 py-3 text-xs text-white/65">{seller.wilaya} — {seller.phone}</td>
+                          <td className="px-4 py-3">
+                            <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full ${seller.isVerified ? 'bg-emerald-500/15 text-emerald-300' : 'bg-white/5 text-white/50'}`}>
+                              {seller.isVerified ? 'موثق' : 'غير موثق'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <button
+                              onClick={async () => {
+                                await toggleSellerVerification(seller.uid || seller.id, !seller.isVerified);
+                                toast.success(seller.isVerified ? 'تم إلغاء توثيق البائع' : 'تم توثيق بائع قطع الغيار');
+                              }}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-black transition-colors ${seller.isVerified ? 'bg-red-500/15 text-red-300 hover:bg-red-500/25' : 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'}`}
+                            >
+                              {seller.isVerified ? 'إلغاء التوثيق' : 'توثيق البائع'}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-4 pt-4 border-t border-white/10">
+              <h3 className="text-lg font-black text-red-400 flex items-center gap-2">
+                <AlertTriangle size={20} />
+                بلاغات قطع الغيار الوهمية أو المخالفة ({spareParts.filter(p => (p.reportsCount || 0) > 0).length})
+              </h3>
+              {spareParts.filter(p => (p.reportsCount || 0) > 0).length === 0 ? (
+                <p className="text-sm text-white/45">لا توجد إعلانات قطع غيار مُبلغ عنها حالياً.</p>
+              ) : (
+                <div className="space-y-3">
+                  {spareParts
+                    .filter(p => (p.reportsCount || 0) > 0)
+                    .map(part => (
+                      <div key={part.id} className="p-4 rounded-2xl bg-red-500/10 border border-red-500/25 flex flex-wrap items-center justify-between gap-4">
+                        <div>
+                          <p className="font-black text-white">{part.partName} — {part.brand} {part.model}</p>
+                          <p className="text-xs text-white/60">البائع: {part.sellerName} | الولاية: {part.wilaya} | عدد البلاغات: {part.reportsCount}</p>
+                        </div>
+                        <button
+                          onClick={async () => {
+                            if (!window.confirm('حذف إعلان القطعة نهائياً؟')) return;
+                            await deleteSparePart(part.id);
+                            toast.success('تم حذف إعلان قطعة الغيار');
+                          }}
+                          className="px-4 py-2 rounded-xl bg-brand-red text-white text-xs font-black flex items-center gap-1.5"
+                        >
+                          <Trash2 size={14} />
+                          <span>حذف الإعلان</span>
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
           </div>
         ) : (
           <div className="p-8 space-y-6">

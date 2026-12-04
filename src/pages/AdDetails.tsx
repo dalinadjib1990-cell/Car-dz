@@ -21,6 +21,7 @@ import MarketAnalysisPopup from '../components/MarketAnalysisPopup';
 import Markdown from 'react-markdown';
 import rehypeRaw from 'rehype-raw';
 import { autoDeleteChatsForAd } from '../services/chatService';
+import { getAdOriginCountry } from '../constants/data';
 
 const getLocalAdById = (targetId?: string): Ad | null => {
   if (!targetId) return null;
@@ -51,8 +52,12 @@ export default function AdDetails() {
   const [showDeleteModal, setShowDeleteModal] = useState(false);
 
   useEffect(() => {
-    window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
     if (!id) return;
+
+    // Always start at the very top of the post so the user sees the photos first (never jump straight to contact info)
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    setCurrentImage(0);
+    setShowPhone(false);
 
     // Check local storage immediately for fast zero-delay rendering
     const cachedAd = getLocalAdById(id);
@@ -480,54 +485,69 @@ export default function AdDetails() {
         </div>
       )}
 
-      {/* 1. Image Gallery First */}
-      <section className="space-y-4">
-        <div className="relative aspect-video max-h-[540px] w-full rounded-[32px] overflow-hidden glass-card group cursor-zoom-in" onClick={() => setShowZoom(true)}>
-          <img src={ad.images[currentImage]} alt={ad.title} className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105" />
-          <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-            <div className="bg-white/10 backdrop-blur-md p-4 rounded-full border border-white/20">
-              <Search className="text-white" size={24} />
-            </div>
-          </div>
-          <div className="absolute inset-0 flex items-center justify-between px-4 opacity-0 group-hover:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
-            <button 
-              onClick={() => setCurrentImage(prev => prev > 0 ? prev - 1 : ad.images.length - 1)}
-              className="w-12 h-12 bg-black/50 backdrop-blur-md rounded-full flex items-center justify-center text-white hover:bg-brand-green transition-colors"
-            >
-              <ChevronRight size={24} />
-            </button>
-            <button 
-              onClick={() => setCurrentImage(prev => prev < ad.images.length - 1 ? prev + 1 : 0)}
-              className="w-12 h-12 bg-black/50 backdrop-blur-md rounded-full flex items-center justify-center text-white hover:bg-brand-green transition-colors"
-            >
-              <ChevronLeft size={24} />
-            </button>
-          </div>
-          <div className="absolute bottom-4 left-4 bg-black/60 backdrop-blur-md text-white text-xs font-bold px-3 py-1.5 rounded-xl border border-white/10 tabular-nums">
-            {currentImage + 1} / {ad.images.length}
-          </div>
-        </div>
-        {ad.images.length > 1 && (
-          <div className="flex gap-3 overflow-x-auto pb-2 no-scrollbar">
-            {ad.images.map((img, idx) => (
-              <button 
-                key={idx} 
-                onClick={() => setCurrentImage(idx)}
-                className={cn(
-                  "w-24 h-20 rounded-2xl overflow-hidden shrink-0 border-2 transition-all",
-                  currentImage === idx ? "border-brand-green scale-105" : "border-transparent opacity-55 hover:opacity-100"
-                )}
-              >
-                <img src={img} alt="Thumbnail" className="w-full h-full object-cover" />
-              </button>
-            ))}
-          </div>
-        )}
-      </section>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 lg:gap-12 items-start">
+        {/* Main Column Part 1: Images First, Then Car Info */}
+        <div className="lg:col-span-2 space-y-8 order-1">
+          {/* Image Gallery (Always First at Top of Post) */}
+          <div className="space-y-4">
+            {(() => {
+              const galleryImages = ad.images && ad.images.length > 0
+                ? ad.images
+                : ['https://images.unsplash.com/photo-1494976388531-d1058494cdd8?auto=format&fit=crop&q=80&w=1000'];
+              const safeIndex = currentImage < galleryImages.length ? currentImage : 0;
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-10">
-        {/* 2. Vehicle Info & Technical Condition */}
-        <div className="lg:col-span-2 space-y-8">
+              return (
+                <>
+                  <div className="relative aspect-video rounded-[32px] overflow-hidden glass-card group cursor-zoom-in border border-white/10" onClick={() => setShowZoom(true)}>
+                    <img src={galleryImages[safeIndex]} alt={ad.title} className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105" />
+                    <div className="absolute top-4 right-4 z-10 px-3.5 py-1.5 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-xs font-black text-white">
+                      صور السيارة • {safeIndex + 1} / {galleryImages.length}
+                    </div>
+                    <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
+                      <div className="bg-white/10 backdrop-blur-md p-4 rounded-full border border-white/20">
+                        <Search className="text-white" size={24} />
+                      </div>
+                    </div>
+                    {galleryImages.length > 1 && (
+                      <div className="absolute inset-0 flex items-center justify-between px-3 md:px-4 md:opacity-0 md:group-hover:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          aria-label="الصورة السابقة"
+                          onClick={() => setCurrentImage(prev => prev > 0 ? prev - 1 : galleryImages.length - 1)}
+                          className="w-11 h-11 md:w-12 md:h-12 bg-black/60 backdrop-blur-md rounded-full flex items-center justify-center text-white hover:bg-brand-green transition-colors border border-white/15"
+                        >
+                          <ChevronRight size={22} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="الصورة التالية"
+                          onClick={() => setCurrentImage(prev => prev < galleryImages.length - 1 ? prev + 1 : 0)}
+                          className="w-11 h-11 md:w-12 md:h-12 bg-black/60 backdrop-blur-md rounded-full flex items-center justify-center text-white hover:bg-brand-green transition-colors border border-white/15"
+                        >
+                          <ChevronLeft size={22} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex gap-3 sm:gap-4 overflow-x-auto pb-2 no-scrollbar">
+                    {galleryImages.map((img, idx) => (
+                      <button
+                        type="button"
+                        key={idx}
+                        onClick={() => setCurrentImage(idx)}
+                        className={cn(
+                          "w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden shrink-0 border-2 transition-all",
+                          safeIndex === idx ? "border-brand-green scale-105 shadow-lg shadow-brand-green/20" : "border-transparent opacity-60 hover:opacity-100"
+                        )}
+                      >
+                        <img src={img} alt={`صورة ${idx + 1}`} className="w-full h-full object-cover" />
+                      </button>
+                    ))}
+                  </div>
+                </>
+              );
+            })()}
+          </div>
 
           {/* Ad Details */}
           <div className={cn(
@@ -610,6 +630,10 @@ export default function AdDetails() {
               <div className="p-4 rounded-2xl bg-white/5 border border-white/5 space-y-1">
                 <p className="text-[10px] text-white/40 uppercase font-bold">الحالة العامة</p>
                 <p className="font-bold">{ad.condition}</p>
+              </div>
+              <div className="p-4 rounded-2xl bg-white/5 border border-white/5 space-y-1">
+                <p className="text-[10px] text-white/40 uppercase font-bold">بلد التصنيع</p>
+                <p className="font-bold">{getAdOriginCountry(ad.brand, ad.originCountry)}</p>
               </div>
             </div>
 
@@ -829,9 +853,67 @@ export default function AdDetails() {
           </div>
         </div>
 
-        {/* 3. Seller Contact & AI Expert & Market Analysis */}
-        <div className="space-y-6">
-          <div className="glass-card p-8 space-y-8 lg:sticky lg:top-28">
+        {/* Comments Section (Shown after Contact Info on mobile, below Car Info on desktop) */}
+        <div className="glass-card p-8 space-y-8 order-3 lg:col-span-2">
+            <h3 className="text-xl font-bold">التعليقات ({comments.length})</h3>
+            
+            <form onSubmit={handleAddComment} className="flex gap-4">
+              <input 
+                type="text" 
+                placeholder="اكتب تعليقك هنا..." 
+                value={newComment}
+                onChange={(e) => setNewComment(e.target.value)}
+                className="input-field flex-1"
+              />
+              <button type="submit" className="btn-primary !py-2">إرسال</button>
+            </form>
+
+            <div className="space-y-6">
+              {comments.map(comment => (
+                <div key={comment.id} className="flex gap-4 group">
+                  <div className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center shrink-0">
+                    <User size={20} className="text-white/40" />
+                  </div>
+                  <div className="space-y-1 flex-1">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-sm">{comment.userName}</span>
+                        <span className="text-[10px] text-white/20">{comment.createdAt?.seconds ? new Date(comment.createdAt.seconds * 1000).toLocaleDateString() : ''}</span>
+                        {comment.edited && !comment.deleted && <span className="text-[8px] text-white/20">(معدل)</span>}
+                      </div>
+                      {user?.uid === comment.userId && !comment.deleted && (
+                        <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                          <button onClick={() => { setEditingCommentId(comment.id); setEditCommentText(comment.text); }} className="text-white/20 hover:text-white"><Edit2 size={12} /></button>
+                          <button onClick={() => handleDeleteComment(comment.id)} className="text-white/20 hover:text-red-500"><Trash2 size={12} /></button>
+                        </div>
+                      )}
+                    </div>
+                    {editingCommentId === comment.id ? (
+                      <div className="space-y-2 mt-2">
+                        <input 
+                          type="text" 
+                          value={editCommentText} 
+                          onChange={(e) => setEditCommentText(e.target.value)}
+                          className="w-full bg-black/20 border border-white/10 rounded-lg p-2 text-sm outline-none"
+                          autoFocus
+                        />
+                        <div className="flex justify-end gap-2">
+                          <button onClick={() => setEditingCommentId(null)} className="text-xs text-white/40">إلغاء</button>
+                          <button onClick={() => handleEditComment(comment.id)} className="text-xs text-brand-green font-bold">حفظ</button>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className={cn("text-sm text-white/60", comment.deleted && "italic text-white/20")}>{comment.text}</p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+        </div>
+
+        {/* Seller Info and Actions (After Photos & Details on mobile, sticky side panel on desktop) */}
+        <div className="space-y-6 order-2 lg:col-start-3 lg:row-start-1 lg:row-span-2">
+          <div className="glass-card p-8 space-y-8 sticky top-28">
             <div className="flex items-center gap-4">
               <div className="w-16 h-16 rounded-2xl bg-brand-green/10 flex items-center justify-center border border-brand-green/20">
                 <User size={32} className="text-brand-green" />
@@ -908,17 +990,17 @@ export default function AdDetails() {
               <button 
                 onClick={handleAIAssessment}
                 disabled={assessingCar}
-                className="w-full bg-gradient-to-r from-indigo-600 to-blue-600 text-white font-bold py-3.5 rounded-xl flex items-center justify-center gap-3 hover:scale-[1.02] active:scale-95 transition-all shadow-[0_0_15px_rgba(79,70,229,0.3)] disabled:opacity-50 disabled:pointer-events-none"
+                className="w-full bg-gradient-to-r from-indigo-600 to-blue-600 text-white font-bold py-3 rounded-xl flex items-center justify-center gap-3 hover:scale-105 active:scale-95 transition-all shadow-[0_0_15px_rgba(79,70,229,0.3)] hover:shadow-[0_0_25px_rgba(79,70,229,0.5)] disabled:opacity-50 disabled:pointer-events-none"
               >
                 {assessingCar ? <Loader2 size={20} className="animate-spin" /> : <Bot size={20} />}
                 تقييم الخبير الآلي للإعلان
               </button>
               <button
                 onClick={() => setShowMarketAnalysis(true)}
-                className="w-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 font-bold py-3.5 rounded-xl flex items-center justify-center gap-3 transition-all"
+                className="w-full bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 font-bold py-3 rounded-xl flex items-center justify-center gap-3 transition-all"
               >
                 <LineChartIcon size={20} />
-                تحليل السوق وتوقعات السعر
+                تحليل السوق 3D لهذه السيارة
               </button>
             </div>
 
@@ -944,63 +1026,6 @@ export default function AdDetails() {
               </button>
             </div>
           </div>
-        </div>
-      </div>
-
-      {/* 4. Comments Section */}
-      <div className="glass-card p-8 space-y-8">
-        <h3 className="text-xl font-bold">التعليقات ({comments.length})</h3>
-        
-        <form onSubmit={handleAddComment} className="flex gap-4">
-          <input 
-            type="text" 
-            placeholder="اكتب تعليقك هنا..." 
-            value={newComment}
-            onChange={(e) => setNewComment(e.target.value)}
-            className="input-field flex-1"
-          />
-          <button type="submit" className="btn-primary !py-2">إرسال</button>
-        </form>
-
-        <div className="space-y-6">
-          {comments.map(comment => (
-            <div key={comment.id} className="flex gap-4 group">
-              <div className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center shrink-0">
-                <User size={20} className="text-white/40" />
-              </div>
-              <div className="space-y-1 flex-1">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold text-sm">{comment.userName}</span>
-                    <span className="text-[10px] text-white/20">{comment.createdAt?.seconds ? new Date(comment.createdAt.seconds * 1000).toLocaleDateString() : ''}</span>
-                    {comment.edited && !comment.deleted && <span className="text-[8px] text-white/20">(معدل)</span>}
-                  </div>
-                  {user?.uid === comment.userId && !comment.deleted && (
-                    <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                      <button onClick={() => { setEditingCommentId(comment.id); setEditCommentText(comment.text); }} className="text-white/20 hover:text-white"><Edit2 size={12} /></button>
-                      <button onClick={() => handleDeleteComment(comment.id)} className="text-white/20 hover:text-red-500"><Trash2 size={12} /></button>
-                    </div>
-                  )}
-                </div>
-                {editingCommentId === comment.id ? (
-                  <div className="space-y-2 mt-2">
-                    <input 
-                      type="text" 
-                      value={editCommentText} 
-                      onChange={(e) => setEditCommentText(e.target.value)}
-                      className="w-full bg-black/20 border border-white/10 rounded-lg p-2 text-sm outline-none"
-                    />
-                    <div className="flex justify-end gap-2">
-                      <button onClick={() => setEditingCommentId(null)} className="text-xs text-white/40">إلغاء</button>
-                      <button onClick={() => handleEditComment(comment.id)} className="text-xs text-brand-green font-bold">حفظ</button>
-                    </div>
-                  </div>
-                ) : (
-                  <p className={cn("text-sm text-white/60", comment.deleted && "italic text-white/20")}>{comment.text}</p>
-                )}
-              </div>
-            </div>
-          ))}
         </div>
       </div>
 

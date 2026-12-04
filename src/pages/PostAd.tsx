@@ -5,7 +5,7 @@ import { db } from '../lib/firebase';
 import { useAuth } from '../hooks/useAuth';
 import { uploadToCloudinary } from '../lib/cloudinary';
 import { deduplicateAds } from '../utils/adUtils';
-import { BRANDS, MODELS, WILAYAS, FUEL_TYPES, CONDITIONS, REPAIR_OPTIONS, ENGINES, GEARBOXES, AD_TEMPLATES, YEARS } from '../constants/data';
+import { BRANDS, MODELS, WILAYAS, FUEL_TYPES, CONDITIONS, REPAIR_OPTIONS, ENGINES, GEARBOXES, AD_TEMPLATES, YEARS, ORIGIN_COUNTRIES, getAdOriginCountry } from '../constants/data';
 import { Camera, X, Loader2, CheckCircle2, AlertCircle, PlusSquare, Info, ShieldCheck, Zap, Star, Thermometer, Droplets, Save, RefreshCw, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '../lib/utils';
@@ -40,6 +40,7 @@ export default function PostAd() {
     customEngine: '',
     gearbox: 'يدوي (Manuelle)',
     customGearbox: '',
+    originCountry: '',
     condition: 'جيدة',
     interiorRating: 10,
     suspensionRating: 10,
@@ -196,6 +197,7 @@ export default function PostAd() {
         model: finalModel,
         engine: finalEngine,
         gearbox: finalGearbox,
+        originCountry: formData.originCountry || getAdOriginCountry(finalBrand),
         suspensionRating: Number(formData.suspensionRating),
         tiresRating: Number(formData.tiresRating),
         engineRating: Number(formData.engineRating),
@@ -488,7 +490,15 @@ export default function PostAd() {
               <label className="text-xs font-bold text-white/40 uppercase tracking-widest">الماركة (اختياري)</label>
               <select
                 value={formData.brand}
-                onChange={(e) => setFormData({ ...formData, brand: e.target.value, model: '' })}
+                onChange={(e) => {
+                  const chosenBrand = e.target.value;
+                  setFormData({
+                    ...formData,
+                    brand: chosenBrand,
+                    model: '',
+                    originCountry: chosenBrand && chosenBrand !== 'Other' ? getAdOriginCountry(chosenBrand) : formData.originCountry,
+                  });
+                }}
                 className="input-field appearance-none"
               >
                 <option value="">اختر الماركة</option>
@@ -679,6 +689,19 @@ export default function PostAd() {
                   className="input-field mt-2"
                 />
               )}
+            </div>
+
+            {/* Origin Country */}
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-white/40 uppercase tracking-widest">بلد التصنيع (اختياري)</label>
+              <select
+                value={formData.originCountry}
+                onChange={(e) => setFormData({ ...formData, originCountry: e.target.value })}
+                className="input-field appearance-none"
+              >
+                <option value="">تلقائي حسب الماركة</option>
+                {ORIGIN_COUNTRIES.map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
             </div>
           </div>
         </section>

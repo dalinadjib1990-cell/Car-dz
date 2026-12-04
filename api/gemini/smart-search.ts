@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI } from "@google/genai";
 
 export const maxDuration = 60;
 
@@ -9,122 +9,118 @@ export default async function handler(req: any, res: any) {
 
   try {
     let keys: string[] = [];
-    const keysString = process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEYS || process.env.VITE_GEMINI_API_KEY || "";
+    const keysString =
+      process.env.GEMINI_API_KEYS ||
+      process.env.GEMINI_API_KEY ||
+      process.env.VITE_GEMINI_API_KEYS ||
+      process.env.VITE_GEMINI_API_KEY ||
+      "";
     if (keysString) {
-      keys = keys.concat(keysString.split(',').map(k => k.trim()).filter(k => k.length > 0));
+      keys = keys.concat(keysString.split(",").map((k) => k.trim()).filter(Boolean));
     }
     for (const [key, value] of Object.entries(process.env)) {
-      if (key.startsWith('GEMINI_API_KEY_') && typeof value === 'string') {
+      if (key.startsWith("GEMINI_API_KEY_") && typeof value === "string") {
         keys.push(value.trim());
       }
     }
-    keys = [...new Set(keys)].filter(k => k.length > 0);
+    keys = [...new Set(keys)].filter(Boolean);
+
+    const { query = "", adsSummary = [] } = req.body || {};
+    if (!query || typeof query !== "string" || !query.trim()) {
+      return res.status(400).json({ error: "يرجى كتابة ما تبحث عنه." });
+    }
+
     if (keys.length === 0) {
       return res.status(500).json({ error: "لم يتم العثور على مفاتيح API." });
     }
 
-    const { userQuery, ads } = req.body;
-    if (!userQuery || typeof userQuery !== 'string') {
-      return res.status(400).json({ error: "يرجى كتابة طلب البحث أولاً." });
-    }
+    const systemInstruction = `أنت المساعد الذكي للبحث والفلترة الدقيقة في سوق السيارات الجزائري (Market Auto DZ).
+مهمتك:
+1) تحليل طلب المستخدم (سواء بالعربية أو الدارجة الجزائرية أو الفرنسية) بدقة واستخراج فلاتر البحث:
+   - brand (الماركة بالإنجليزية مثل Renault, Volkswagen, Hyundai, Peugeot, Dacia, Toyota, Kia, Seat, Fiat, Chery, Geely, Skoda, Citroen)
+   - model (الموديل مثل Clio 4, Symbol, Golf 7, Accent, Stepway, 208, Picanto)
+   - wilaya (الولاية بالعربية مثل الجزائر، سطيف، وهران، باتنة، قسنطينة، بجاية...)
+   - originCountry (بلد التصنيع من القائمة: فرنسا، ألمانيا، كوريا الجنوبية، اليابان، الصين، إيطاليا، رومانيا، إسبانيا، التشيك، أمريكا، أخرى)
+   - fuelType (واحد من: بنزين، ديزل، غاز، كهرباء)
+   - engine (مثل 1.2، 1.4، 1.5، 1.6، 1.9، 2.0، HDI، DCI، TDI)
+   - gearbox (واحد من: يدوي (Manuelle)، أوتوماتيكي (Automatique))
+   - minYear / maxYear (أرقام مثل 2015)
+   - minPrice / maxPrice (بالدينار الجزائري! تذكر: 1 مليون سنتيم = 10,000 دج، مثلاً 180 مليون = 1800000 دج)
+   - minMileage / maxMileage (بالكيلومتر، مثلاً 150 ألف = 150000)
+   - keywords (كلمات مفتاحية إضافية أو اتركها فارغة)
+2) تقييم قائمة المنشورات الحقيقية المرسلة لك (adsSummary) واختيار **أفضل خيار (bestAdId)** يطابق طلب المستخدم وحالة السيارة والسعر، ثم كتابة شرح بسيط ومفهوم للجميع في حقل bestMatchReason يوضح لماذا هذا الخيار هو الأفضل.
 
-    const compactAds = (Array.isArray(ads) ? ads : []).slice(0, 60).map((a: any) => ({
-      id: a.id,
-      title: a.title,
-      brand: a.brand,
-      model: a.model,
-      year: a.year,
-      price: a.price,
-      mileage: a.mileage || 0,
-      engine: a.engine || '',
-      gearbox: a.gearbox || '',
-      fuelType: a.fuelType || '',
-      wilaya: a.wilaya || '',
-      condition: a.condition || '',
-      engineRating: a.engineRating || 10,
-      bodyRating: a.bodyRating || 10,
-      oilConsumption: a.oilConsumption || 'none',
-      overheats: Boolean(a.overheats),
-      repairsCount: Array.isArray(a.repairs) ? a.repairs.length : 0,
-      status: a.status || 'active',
-      isNegotiable: Boolean(a.isNegotiable),
-    }));
+أجب بصيغة JSON فقط بدون أي نص خارج JSON:
+{
+  "extractedFilters": {
+    "brand": "",
+    "model": "",
+    "wilaya": "",
+    "originCountry": "",
+    "fuelType": "",
+    "engine": "",
+    "gearbox": "",
+    "minYear": null,
+    "maxYear": null,
+    "minPrice": null,
+    "maxPrice": null,
+    "minMileage": null,
+    "maxMileage": null,
+    "keywords": ""
+  },
+  "bestAdId": "",
+  "bestMatchScore": 92,
+  "bestMatchReason": "شرح مختصر ومفهوم لعامة الناس لماذا هذا الإعلان هو أفضل خيار متاح.",
+  "summary": "ملخص واضح للفلاتر المستخرجة",
+  "topAdIds": []
+}`;
 
-    const systemInstruction = `أنت المساعد الذكي للبحث وفلترة السيارات في منصة Market Auto DZ الجزائرية.
-استخرج الفلاتر تلقائياً (1 مليون سنتيم = 10000 دج)، وابحث وسط الإعلانات الحقيقية لاقتراح أفضل الخيارات المرتبطة بالطلب مع توضيح السبب بالدارجة/العربية.`;
+    const prompt = `طلب المستخدم:
+"${query.trim()}"
 
-    const responseSchema = {
-      type: Type.OBJECT,
-      properties: {
-        extractedFilters: {
-          type: Type.OBJECT,
-          properties: {
-            brand: { type: Type.STRING },
-            wilaya: { type: Type.STRING },
-            fuelType: { type: Type.STRING },
-            engine: { type: Type.STRING },
-            minPrice: { type: Type.NUMBER },
-            maxPrice: { type: Type.NUMBER },
-            maxMileage: { type: Type.NUMBER },
-            minYear: { type: Type.NUMBER },
-            maxYear: { type: Type.NUMBER },
-            searchText: { type: Type.STRING },
-          },
-        },
-        bestMatches: {
-          type: Type.ARRAY,
-          items: {
-            type: Type.OBJECT,
-            properties: {
-              adId: { type: Type.STRING },
-              matchScore: { type: Type.NUMBER },
-              badgeLabel: { type: Type.STRING },
-              reason: { type: Type.STRING },
-              pros: { type: Type.ARRAY, items: { type: Type.STRING } },
-              warnings: { type: Type.ARRAY, items: { type: Type.STRING } },
-            },
-            required: ["adId", "matchScore", "badgeLabel", "reason", "pros", "warnings"],
-          },
-        },
-        assistantSummary: { type: Type.STRING },
-        suggestedRefinements: {
-          type: Type.ARRAY,
-          items: { type: Type.STRING },
-        },
-      },
-      required: ["extractedFilters", "bestMatches", "assistantSummary", "suggestedRefinements"],
-    };
+الإعلانات المتوفرة حالياً على المنصة (${Array.isArray(adsSummary) ? adsSummary.length : 0} إعلان):
+${JSON.stringify(Array.isArray(adsSummary) ? adsSummary.slice(0, 45) : [])}`;
 
-    const textContent = `طلب المستخدم:\n"${userQuery}"\n\nقائمة الإعلانات:\n${JSON.stringify(compactAds)}`;
     const shuffledKeys = [...keys].sort(() => Math.random() - 0.5);
-    const modelsToTry = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
+    const maxTries = Math.min(shuffledKeys.length, 3);
+    const modelsToTry = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash-8b"];
 
-    for (let i = 0; i < Math.min(shuffledKeys.length, 3); i++) {
+    for (let i = 0; i < maxTries; i++) {
       for (const modelName of modelsToTry) {
         try {
           const ai = new GoogleGenAI({
             apiKey: shuffledKeys[i],
-            httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
-          });
-          const response = await ai.models.generateContent({
-            model: modelName,
-            contents: textContent,
-            config: {
-              systemInstruction,
-              responseMimeType: "application/json",
-              responseSchema,
-              ...(modelName === "gemini-4-hydrogen" ? { thinkingConfig: { thinkingLevel: "LOW" as any } } : {}),
+            httpOptions: {
+              headers: { "User-Agent": "aistudio-build" },
             },
           });
-          return res.status(200).json(JSON.parse((response.text || "{}").trim()));
-        } catch {
-          // Try next model/key seamlessly
+
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: prompt,
+            config: {
+              systemInstruction,
+              temperature: 0.2,
+              responseMimeType: "application/json",
+            },
+          });
+
+          let responseText = response.text || "";
+          const jsonMatch = responseText.match(/\{[\s\S]*\}/);
+          if (jsonMatch) {
+            responseText = jsonMatch[0];
+          }
+          const parsed = JSON.parse(responseText);
+          return res.status(200).json(parsed);
+        } catch (err: any) {
+          console.error(`smart-search error key ${i} model ${modelName}:`, err?.message);
         }
       }
     }
 
-    return res.status(429).json({ error: "عذراً، تم تجاوز الحد المسموح به للطلبات المجانية في الوقت الحالي." });
-  } catch {
+    return res.status(429).json({ error: "تعذر الاتصال بالمساعد الذكي مؤقتاً، تم تفعيل الفلترة الذكية المحلية." });
+  } catch (error: any) {
+    console.error("Smart search final error:", error);
     return res.status(500).json({ error: "حدث خطأ أثناء البحث الذكي." });
   }
 }

@@ -202,6 +202,24 @@ export function parseVinResponse(raw: string): { vin: string; decodedNote?: stri
   return { vin, decodedNote, detectedBrand, detectedYear };
 }
 
+export function parseEcuNameResponse(raw: string): string {
+  if (!raw || raw.toUpperCase().includes('NO DATA') || raw.includes('?')) {
+    return '';
+  }
+  const bytes = extractHexBytes(raw);
+  const payload = findServicePayload(bytes, '49', '0A');
+  const sourceBytes = payload || bytes;
+
+  let ascii = '';
+  for (const hex of sourceBytes) {
+    const code = parseInt(hex, 16);
+    if (code >= 32 && code <= 126) {
+      ascii += String.fromCharCode(code);
+    }
+  }
+  return ascii.replace(/\s+/g, ' ').trim();
+}
+
 export function parseMode01PidNumber(raw: string, pidHex: string): number | null {
   if (!raw || raw.toUpperCase().includes('NO DATA') || raw.includes('?')) return null;
   const bytes = extractHexBytes(raw);

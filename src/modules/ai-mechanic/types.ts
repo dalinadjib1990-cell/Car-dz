@@ -1,8 +1,10 @@
-export type ObdConnectionType = 'ble' | 'serial' | 'wifi' | 'relay' | 'manual';
+export type ObdConnectionType = 'bluetooth_spp' | 'ble' | 'serial' | 'wifi' | 'relay' | 'manual';
 
 export interface ProtocolInfo {
   protocolName: string;
   adapterVersion: string;
+  adapterDescription?: string;
+  ecuName?: string;
   ecuResponding: boolean;
   supportedPidsCount: number;
   supportedPids: Record<string, boolean>;
@@ -64,6 +66,7 @@ export interface LiveTelemetryPoint {
   coolantTempC: number | null;
   rpm: number | null;
   speedKmh: number | null;
+  engineLoadPct: number | null;
   mafGs: number | null;
   mapKpa: number | null;
   stftPct: number | null;
@@ -72,6 +75,30 @@ export interface LiveTelemetryPoint {
   o2B1S2V: number | null;
   batteryV: number | null;
   throttlePct: number | null;
+}
+
+export interface ObdConnectionTestReport {
+  deviceTypeLabel: string;
+  deviceName: string;
+  connectionState: 'connected' | 'reconnecting' | 'disconnected' | 'failed';
+  latencyMs: number | null;
+  transferSpeedBps: number | null;
+  elmInitialized: boolean;
+  elmVersion: string;
+  ecuReadSuccess: boolean;
+  ecuSummary: string;
+  protocolName: string;
+  supportedPidsCount: number;
+  vinDetected: string;
+  dtcReadSuccess: boolean;
+  dtcCounts: {
+    confirmed: number;
+    pending: number;
+    permanent: number;
+  };
+  liveSnapshot: LiveTelemetryPoint | null;
+  errorMessage?: string;
+  testedAt: string;
 }
 
 export interface GlossaryTerm {

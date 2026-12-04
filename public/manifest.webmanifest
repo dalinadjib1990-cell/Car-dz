@@ -1,0 +1,11 @@
+{
+  "name": "Market Auto DZ",
+  "short_name": "MarketAutoDZ",
+  "description": "المنصة الجزائرية الأولى لبيع وشراء السيارات وقطع الغيار",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0a0a0a",
+  "theme_color": "#10b981",
+  "dir": "rtl",
+  "lang": "ar"
+}

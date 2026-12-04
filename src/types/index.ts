@@ -32,6 +32,7 @@ export interface Ad {
   mileage?: number;
   engine?: string;
   gearbox?: string;
+  originCountry?: string;
   condition: 'ممتازة' | 'جيدة' | 'متوسطة' | 'تحت الوسط';
   salonCondition?: 'جيدة' | 'متوسطة' | 'تحت الوسط';
   suspensionRating?: number;

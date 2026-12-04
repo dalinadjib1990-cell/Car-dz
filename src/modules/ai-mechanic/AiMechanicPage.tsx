@@ -30,6 +30,7 @@ import {
   Copy,
   Radio,
   Smartphone,
+  RefreshCw,
 } from 'lucide-react';
 import {
   AiDiagnosticReport,
@@ -37,6 +38,7 @@ import {
   DtcCategory,
   FreezeFrameData,
   LiveTelemetryPoint,
+  ObdConnectionTestReport,
   ObdConnectionType,
   ProtocolInfo,
   ScannedDtc,
@@ -44,12 +46,15 @@ import {
 } from './types';
 import {
   Elm327Transport,
-  WebBluetoothElm327Transport,
+  NativeBluetoothSppTransport,
+  NativeWifiTcpTransport,
   WebSerialElm327Transport,
-  WifiElm327Transport,
   RelayElm327Transport,
   getBrowserTransportCapabilities,
+  getNativePairedBluetoothDevices,
 } from './obd/elm327Transports';
+import type { BluetoothClassicDevice } from '../../services/obd/nativeBridge';
+import type { NativeAwareElm327Transport } from '../../services/obd/obdDeviceManager';
 import {
   initializeElm327Adapter,
   readVinFromEcu,
@@ -57,6 +62,7 @@ import {
   readFreezeFrameSnapshot,
   pollLiveTelemetryTick,
   clearDtcCodesConfirmed,
+  runObdConnectionDiagnostics,
 } from './obd/elm327Session';
 import { resolveDtcDefinition } from './data/dtcDatabase';
 import { loadGlossary } from './data/glossaryDatabase';
@@ -70,11 +76,17 @@ import TelemetryChartsPanel from './components/TelemetryChartsPanel';
 import DatabasesPanel from './components/DatabasesPanel';
 import PrintableReportModal from './components/PrintableReportModal';
 import SecondPhoneLinkPanel from './components/SecondPhoneLinkPanel';
+import ConnectionTestPanel from './components/ConnectionTestPanel';
+import {
+  resolveApiUrl,
+  getConfiguredApiBaseUrl,
+  setConfiguredApiBaseUrl,
+} from '../../utils/apiUrl';
 import { BRANDS, WILAYAS } from '../../constants/data';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
 
-type WorkspaceTab = 'wizard' | 'telemetry' | 'databases';
+type WorkspaceTab = 'wizard' | 'connection_test' | 'telemetry' | 'databases';
 type WizardStep = 1 | 2 | 3 | 4 | 5 | 6;
 
 const STEP_LABELS: { step: WizardStep; title: string }[] = [
@@ -114,12 +126,18 @@ export default function AiMechanicPage() {
   const [isConnecting, setIsConnecting] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [deviceLabel, setDeviceLabel] = useState<string>('');
+  const [pairedBtDevices, setPairedBtDevices] = useState<BluetoothClassicDevice[]>([]);
+  const [selectedBtAddress, setSelectedBtAddress] = useState<string>('');
+  const [loadingPairedBt, setLoadingPairedBt] = useState(false);
   const [wifiHost, setWifiHost] = useState('192.168.0.10');
   const [wifiPort, setWifiPort] = useState('35000');
   const [relayCodeInput, setRelayCodeInput] = useState('');
   const [showSecondPhoneHost, setShowSecondPhoneHost] = useState(false);
   const [serialBaud, setSerialBaud] = useState<number>(38400);
   const [protocol, setProtocol] = useState<ProtocolInfo | null>(null);
+  const [connectionTestReport, setConnectionTestReport] = useState<ObdConnectionTestReport | null>(null);
+  const [isRunningConnectionTest, setIsRunningConnectionTest] = useState(false);
+  const [apkBackendUrl, setApkBackendUrl] = useState<string>(() => getConfiguredApiBaseUrl());
 
   // Vehicle State
   const [vehicle, setVehicle] = useState<VehicleInfo>({
@@ -226,6 +244,54 @@ export default function AiMechanicPage() {
     toast.info('تم قطع الاتصال بجهاز OBD2');
   };
 
+  const handleUnexpectedHardwareDisconnect = (reason: string) => {
+    if (!isMountedRef.current) return;
+    stopPollingLoop();
+    setIsConnected(false);
+    setConnectionError(reason);
+    setConnectionTestReport(prev =>
+      prev ? { ...prev, connectionState: 'disconnected', errorMessage: reason } : prev
+    );
+    toast.error(reason);
+  };
+
+  const executeConnectionTest = async (transport: Elm327Transport) => {
+    setIsRunningConnectionTest(true);
+    try {
+      const getMetrics =
+        typeof (transport as NativeAwareElm327Transport).getMetrics === 'function'
+          ? () => (transport as NativeAwareElm327Transport).getMetrics()
+          : undefined;
+      const result = await runObdConnectionDiagnostics(transport, getMetrics);
+      setConnectionTestReport(result.report);
+      if (result.protocol) setProtocol(result.protocol);
+      if (result.dtcs) {
+        setConfirmedDtcs(result.dtcs.confirmed);
+        setPendingDtcs(result.dtcs.pending);
+        setPermanentDtcs(result.dtcs.permanent);
+      }
+      if (result.snapshot) {
+        setLivePoints(prev => [...prev.slice(-240), result.snapshot!]);
+      }
+      if (result.vinInfo.vin) {
+        setVehicle(prev => ({
+          ...prev,
+          vin: result.vinInfo.vin,
+          brand: result.vinInfo.detectedBrand || prev.brand,
+          year: result.vinInfo.detectedYear || prev.year,
+          vinDecodedNote:
+            result.vinInfo.decodedNote ||
+            (result.vinInfo.detectedBrand
+              ? `تم التعرف تلقائياً عبر VIN (${result.vinInfo.detectedBrand}${result.vinInfo.detectedYear ? ` · ${result.vinInfo.detectedYear}` : ''})`
+              : 'تمت قراءة VIN من وحدة التحكم'),
+        }));
+      }
+      return result;
+    } finally {
+      setIsRunningConnectionTest(false);
+    }
+  };
+
   const connectWithTransport = async (transport: Elm327Transport) => {
     setIsConnecting(true);
     setConnectionError(null);
@@ -234,51 +300,124 @@ export default function AiMechanicPage() {
         await handleDisconnect();
       }
       await transport.connect();
-      const proto = await initializeElm327Adapter(transport);
       transportRef.current = transport;
       setConnectionType(transport.type);
       setDeviceLabel(transport.deviceLabel);
-      setProtocol(proto);
       setIsConnected(true);
-      toast.success(`تم الاتصال بنجاح: ${proto.protocolName}`);
 
-      // Try automatic VIN detection quietly
-      try {
-        const vinInfo = await readVinFromEcu(transport);
-        if (vinInfo.vin) {
-          setVehicle(prev => ({
-            ...prev,
-            vin: vinInfo.vin,
-            brand: vinInfo.detectedBrand || prev.brand,
-            year: vinInfo.detectedYear || prev.year,
-            vinDecodedNote:
-              vinInfo.decodedNote ||
-              (vinInfo.detectedBrand
-                ? `تم التعرف تلقائياً عبر VIN (${vinInfo.detectedBrand}${vinInfo.detectedYear ? ` · ${vinInfo.detectedYear}` : ''})`
-                : 'تمت قراءة VIN من وحدة التحكم'),
-          }));
-        }
-      } catch {}
+      const diag = await executeConnectionTest(transport);
+      if (!diag.report.ecuReadSuccess || !diag.protocol) {
+        throw new Error(
+          diag.report.errorMessage ||
+            'تم فتح الاتصال بالقطعة لكن فشلت قراءة وحدة التحكم ECU. تأكد من فتح السويتش (Contact ON).'
+        );
+      }
 
-      startPollingLoop(transport, proto);
-      setStep(2);
+      toast.success(`تم الاتصال الحقيقي بنجاح: ${diag.protocol.protocolName}`);
+      startPollingLoop(transport, diag.protocol);
+      setWorkspaceTab('connection_test');
     } catch (err: any) {
       const msg = err?.message || 'تعذر الاتصال بقطعة OBD2 أو بوحدة التحكم.';
       setConnectionError(msg);
+      setIsConnected(false);
+      setConnectionTestReport(prev =>
+        prev
+          ? { ...prev, connectionState: 'failed', errorMessage: msg }
+          : {
+              deviceTypeLabel: transport.type === 'bluetooth_spp' ? 'Bluetooth Classic SPP (RFCOMM)' : transport.type === 'wifi' ? 'Wi-Fi ELM327 (TCP Socket)' : transport.type,
+              deviceName: transport.deviceLabel,
+              connectionState: 'failed',
+              latencyMs: null,
+              transferSpeedBps: null,
+              elmInitialized: false,
+              elmVersion: 'غير متصل',
+              ecuReadSuccess: false,
+              ecuSummary: 'تعذر الوصول لوحدة التحكم ECU',
+              protocolName: 'غير متاح',
+              supportedPidsCount: 0,
+              vinDetected: '',
+              dtcReadSuccess: false,
+              dtcCounts: { confirmed: 0, pending: 0, permanent: 0 },
+              liveSnapshot: null,
+              errorMessage: msg,
+              testedAt: new Date().toISOString(),
+            }
+      );
       toast.error(msg);
       await transport.disconnect().catch(() => {});
+      transportRef.current = null;
     } finally {
       setIsConnecting(false);
     }
   };
 
-  const handleConnectBle = () => connectWithTransport(new WebBluetoothElm327Transport());
+  const handleLoadPairedBluetooth = async () => {
+    setLoadingPairedBt(true);
+    setConnectionError(null);
+    try {
+      const list = await getNativePairedBluetoothDevices();
+      setPairedBtDevices(list);
+      if (list.length > 0 && !selectedBtAddress) {
+        const preferred = list.find(d => d.isLikelyObd) || list[0];
+        setSelectedBtAddress(preferred.address);
+      }
+      if (list.length === 0) {
+        toast.info('لا توجد أجهزة مقترنة. اقترن بجهاز OBDII في إعدادات البلوتوث بالهاتف أولاً.');
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'تعذر جلب أجهزة Bluetooth Classic المقترنة.';
+      setConnectionError(msg);
+      toast.error(msg);
+    } finally {
+      setLoadingPairedBt(false);
+    }
+  };
+
+  const handleConnectBluetoothSpp = () => {
+    const dev = pairedBtDevices.find(d => d.address === selectedBtAddress);
+    return connectWithTransport(
+      new NativeBluetoothSppTransport(selectedBtAddress, dev?.name, {
+        autoReconnect: true,
+        onDisconnect: handleUnexpectedHardwareDisconnect,
+      })
+    );
+  };
+
   const handleConnectSerial = () => connectWithTransport(new WebSerialElm327Transport(serialBaud));
+
   const handleConnectWifi = () => {
     const portNum = Number(wifiPort) || 35000;
-    return connectWithTransport(new WifiElm327Transport(wifiHost.trim(), portNum));
+    return connectWithTransport(
+      new NativeWifiTcpTransport(wifiHost.trim(), portNum, {
+        autoReconnect: true,
+        onDisconnect: handleUnexpectedHardwareDisconnect,
+      })
+    );
   };
+
   const handleConnectRelay = () => connectWithTransport(new RelayElm327Transport(relayCodeInput));
+
+  const handleReconnectActive = async () => {
+    const t = transportRef.current as NativeAwareElm327Transport | null;
+    if (t?.reconnect) {
+      setIsRunningConnectionTest(true);
+      try {
+        await t.reconnect();
+        setIsConnected(true);
+        setConnectionError(null);
+        await executeConnectionTest(t);
+        toast.success('تمت إعادة الاتصال بالجهاز بنجاح');
+      } catch (err: any) {
+        toast.error(err?.message || 'فشلت إعادة الاتصال');
+      } finally {
+        setIsRunningConnectionTest(false);
+      }
+    } else if (connectionType === 'bluetooth_spp' && selectedBtAddress) {
+      await handleConnectBluetoothSpp();
+    } else if (connectionType === 'wifi') {
+      await handleConnectWifi();
+    }
+  };
 
   const handleUseManualMode = () => {
     setConnectionType('manual');
@@ -423,13 +562,17 @@ export default function AiMechanicPage() {
 
   const handleRunAiDiagnosis = async () => {
     const totalCount = confirmedDtcs.length + pendingDtcs.length + permanentDtcs.length;
-    if (totalCount === 0) {
-      toast.error('لا توجد أكواد أعطال لتحليلها. أضف كوداً أو اقرأ السيارة أولاً.');
+    const latestPoint = livePoints.length > 0 ? livePoints[livePoints.length - 1] : null;
+    const hasRealEcuData = Boolean(protocol?.ecuResponding && latestPoint);
+
+    if (totalCount === 0 && !hasRealEcuData) {
+      toast.error('لا توجد أكواد أعطال أو بيانات ECU حقيقية لتحليلها. اتصل بالسيارة أو أضف كوداً يدوياً أولاً.');
       return;
     }
 
     setAiLoading(true);
     setAiError(null);
+    setWorkspaceTab('wizard');
     setStep(5);
 
     try {
@@ -440,13 +583,13 @@ export default function AiMechanicPage() {
         vehicle.engine,
         vehicle.wilaya
       );
-      const latestPoint = livePoints.length > 0 ? livePoints[livePoints.length - 1] : null;
 
-      const response = await fetch('/api/gemini/mechanic-diagnose', {
+      const response = await fetch(resolveApiUrl('/api/gemini/mechanic-diagnose'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           vehicle,
+          protocolInfo: protocol,
           confirmedDtcs: confirmedDtcs.map(d => ({
             code: d.code,
             titleDarija: d.definition.titleDarija,
@@ -479,7 +622,7 @@ export default function AiMechanicPage() {
       }
 
       setAiReport(data);
-      toast.success('اكتمل التقرير الذكي ثلاثي اللغات بنجاح');
+      toast.success('اكتمل التقرير الذكي ثلاثي اللغات بناءً على البيانات الحقيقية');
     } catch {
       const msg = 'تعذر الاتصال بخادم التحليل الذكي. تأكد من الإنترنت وحاول مجدداً.';
       setAiError(msg);
@@ -532,7 +675,7 @@ export default function AiMechanicPage() {
             </h1>
 
             <p className="text-sm text-slate-300 leading-relaxed">
-              اتصل مباشرة بأجهزة <strong className="text-white">ELM327</strong> عبر Bluetooth BLE أو USB/Serial أو Wi-Fi، اقرأ أكواد الأعطال المؤكدة والمعلقة والدائمة وبيانات الحساسات الحية، واحصل على تحليل ذكي بمصطلحات الميكانيكيين الجزائريين وأسعار قطع الغيار بالدينار.
+              اتصل مباشرة بأجهزة <strong className="text-white">ELM327</strong> الحقيقية عبر تطبيق Android الهجين (Capacitor Native) باستخدام <strong className="text-white">Bluetooth Classic SPP (RFCOMM)</strong> أو <strong className="text-white">Wi-Fi TCP Socket</strong>، وافحص وحدة التحكم ECU والحساسات والأكواد ثم مرّر البيانات الحقيقية إلى التحليل الذكي في Car DZ.
             </p>
           </div>
 
@@ -554,7 +697,11 @@ export default function AiMechanicPage() {
               {isConnected ? (
                 <span className="text-emerald-300">متصل: {deviceLabel}</span>
               ) : (
-                <span>يدعم BLE · Serial · Wi-Fi · الإدخال اليدوي</span>
+                <span>
+                  {capabilities.isNativeAndroid
+                    ? 'بيئة Android APK الأصلية مفعلة (RFCOMM + TCP)'
+                    : 'واجهة الويب Vercel · للاتصال المباشر استخدم Capacitor APK'}
+                </span>
               )}
             </div>
           </div>
@@ -575,6 +722,20 @@ export default function AiMechanicPage() {
             >
               <Scan size={16} />
               الفحص الموجه (6 خطوات)
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setWorkspaceTab('connection_test')}
+              className={cn(
+                'px-4 py-2.5 rounded-xl text-xs sm:text-sm font-black flex items-center gap-2 border transition-colors',
+                workspaceTab === 'connection_test'
+                  ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40'
+                  : 'bg-white/5 text-slate-300 border-white/10 hover:bg-white/10'
+              )}
+            >
+              <Activity size={16} />
+              اختبار الاتصال {connectionTestReport?.ecuReadSuccess ? '✓' : ''}
             </button>
 
             <button
@@ -668,7 +829,9 @@ export default function AiMechanicPage() {
                 <div className="space-y-1">
                   <h2 className="text-xl font-black text-white">الخطوة 1: الاتصال بجهاز OBD2 (ELM327)</h2>
                   <p className="text-xs sm:text-sm text-slate-300">
-                    اختر ربط جهاز حقيقي عبر Bluetooth BLE / USB / Wi-Fi، أو اختبر فوراً مع هاتف ثانٍ بكود ربط حي من 6 أرقام.
+                    {capabilities.isNativeAndroid
+                      ? 'أنت تعمل الآن داخل تطبيق Android APK الهجين (Capacitor) — يمكنك الاتصال مباشرة عبر Bluetooth Classic SPP (RFCOMM) أو Wi-Fi ELM327 (192.168.0.10:35000).'
+                      : 'في متصفح الويب (Vercel)، لا يمكن فتح Bluetooth Classic SPP أو TCP Socket محلي نحو 192.168.0.10:35000. للاتصال المباشر بالقطعة استخدم تطبيق Android APK المبني عبر Capacitor، أو استخدم الإدخال اليدوي / كود الربط.'}
                   </p>
                 </div>
                 <button
@@ -681,44 +844,46 @@ export default function AiMechanicPage() {
                 </button>
               </div>
 
-              {/* iFrame Blocker Helper Banner for Bluetooth & Serial */}
-              {capabilities.isInIframe && (
-                <div className="rounded-2xl border border-amber-500/40 bg-amber-950/25 p-4 space-y-3">
+              {/* Honest Architecture Notice on Vercel Web Browser */}
+              {!capabilities.isNativeAndroid && (
+                <div className="rounded-2xl border border-amber-500/40 bg-amber-950/25 p-4 space-y-2">
                   <div className="flex items-start gap-2.5 text-xs sm:text-sm text-amber-100">
                     <AlertTriangle size={18} className="shrink-0 mt-0.5 text-amber-400" />
                     <div className="space-y-1">
                       <p className="font-black text-amber-300">
-                        أنت الآن داخل نافذة المعاينة المدمجة (iFrame) لـ AI Studio
+                        توضيح تقني مهم لمستخدمي متصفح Android Chrome و Vercel
                       </p>
                       <p className="text-xs text-slate-200 leading-relaxed">
-                        حماية المتصفح تمنع <strong>Web Bluetooth</strong> و<strong>Web Serial</strong> داخل الإطار المدمج مهما فعلت. لتشغيل البلوتوث الحقيقي، افتح هذه الصفحة مباشرة في <strong>Chrome</strong> كصفحة مستقلة — أو استخدم بطاقة <strong>«ربط هاتف ثانٍ / جسر Wi-Fi بالكود»</strong> التي تعمل حتى داخل المعاينة!
+                        متصفح Android Chrome لا يدعم <strong>Bluetooth Classic SPP (RFCOMM)</strong>، كما أن صفحة الويب المنشورة على <strong>Vercel</strong> لا يمكنها فتح <strong>TCP Socket</strong> نحو العنوان المحلي <code className="font-mono text-amber-300">192.168.0.10:35000</code>. لذلك تم فصل طبقة الاتصال في بنية هجينة باستخدام <strong>Capacitor + Native Android Plugin</strong> (<code className="font-mono text-amber-300">ObdNativePlugin</code>) لتنفيذ الاتصال الحقيقي عند التشغيل بصيغة Android APK.
                       </p>
                     </div>
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    <a
-                      href={typeof window !== 'undefined' ? window.location.href : '/ai-mechanic'}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5"
-                    >
-                      <ExternalLink size={14} />
-                      فتح الصفحة مباشرة في متصفح Chrome (خارج iFrame)
-                    </a>
+                </div>
+              )}
+
+              {/* Optional Vercel Backend URL Config inside Android APK */}
+              {capabilities.isCapacitorNative && (
+                <div className="rounded-2xl border border-cyan-500/30 bg-cyan-950/20 p-4 space-y-2">
+                  <p className="text-xs font-black text-cyan-300">
+                    رابط خادم Car DZ على Vercel (لتمرير البيانات الحقيقية للذكاء الاصطناعي من داخل APK)
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2" dir="ltr">
+                    <input
+                      type="url"
+                      value={apkBackendUrl}
+                      onChange={e => setApkBackendUrl(e.target.value)}
+                      placeholder="https://your-car-dz-app.vercel.app"
+                      className="flex-1 bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none focus:border-cyan-400"
+                    />
                     <button
                       type="button"
-                      onClick={async () => {
-                        try {
-                          await navigator.clipboard.writeText(window.location.href);
-                          toast.success('تم نسخ رابط التشخيص! الصقه في متصفح Chrome مباشرة لتشغيل البلوتوث.');
-                        } catch {
-                          toast.error('تعذر النسخ التلقائي');
-                        }
+                      onClick={() => {
+                        setConfiguredApiBaseUrl(apkBackendUrl);
+                        toast.success('تم حفظ رابط خادم Vercel بنجاح');
                       }}
-                      className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold flex items-center gap-1.5"
+                      className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-black whitespace-nowrap"
                     >
-                      <Copy size={14} />
-                      نسخ الرابط لفتحه في Chrome
+                      حفظ الرابط
                     </button>
                   </div>
                 </div>
@@ -736,18 +901,139 @@ export default function AiMechanicPage() {
               )}
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {/* 0. Cross-Device Live Relay (Phone 2 or Termux Wi-Fi Bridge) */}
-                <div className="rounded-2xl border border-cyan-500/40 bg-cyan-950/20 p-5 flex flex-col justify-between gap-4">
+                {/* 1. Native Android Bluetooth Classic SPP (RFCOMM) */}
+                <div className="rounded-2xl border border-cyan-500/35 bg-white/[0.03] p-5 flex flex-col justify-between gap-4">
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <div className="w-10 h-10 rounded-xl bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-300">
+                        <Bluetooth size={20} />
+                      </div>
+                      <span
+                        className={cn(
+                          'text-[10px] font-black px-2 py-0.5 rounded-full border',
+                          capabilities.bluetoothSppSupported
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                            : 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                        )}
+                      >
+                        {capabilities.bluetoothSppSupported ? 'Android APK Native RFCOMM' : 'يتطلب Android APK'}
+                      </span>
+                    </div>
+                    <h3 className="text-base font-black text-white">Bluetooth Classic SPP (RFCOMM)</h3>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      اتصال RFCOMM أصلي عبر <code className="font-mono text-cyan-300">ObdNativePlugin</code> لقطع ELM327 v1.5 / v2.1 المقترنة في Android (لا يستخدم Web Bluetooth).
+                    </p>
+
+                    {capabilities.bluetoothSppSupported ? (
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          onClick={handleLoadPairedBluetooth}
+                          disabled={loadingPairedBt}
+                          className="w-full py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-bold text-cyan-200 flex items-center justify-center gap-1.5"
+                        >
+                          {loadingPairedBt ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                          جلب الأجهزة المقترنة (Android)
+                        </button>
+                        <select
+                          value={selectedBtAddress}
+                          onChange={e => setSelectedBtAddress(e.target.value)}
+                          className="w-full bg-black/40 border border-white/15 rounded-xl px-2.5 py-2 text-xs text-white"
+                          dir="ltr"
+                        >
+                          <option value="">-- اختر جهاز OBD2 مقترن --</option>
+                          {pairedBtDevices.map(dev => (
+                            <option key={dev.address} value={dev.address} className="bg-[#0a0a0a]">
+                              {dev.isLikelyObd ? '★ ' : ''}{dev.name} ({dev.address})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-amber-300 font-bold">
+                        غير متاح في المتصفح — شغّل حزمة Capacitor Android APK للاتصال بجهاز Bluetooth Classic SPP.
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleConnectBluetoothSpp}
+                    disabled={isConnecting || (capabilities.bluetoothSppSupported && !selectedBtAddress)}
+                    className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-black flex items-center justify-center gap-2"
+                  >
+                    {isConnecting ? <Loader2 size={15} className="animate-spin" /> : <Bluetooth size={15} />}
+                    اتصال Bluetooth Classic SPP
+                  </button>
+                </div>
+
+                {/* 2. Native Android Wi-Fi ELM327 TCP Socket */}
+                <div className="rounded-2xl border border-indigo-500/35 bg-white/[0.03] p-5 flex flex-col justify-between gap-4">
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-500/35 flex items-center justify-center text-indigo-300">
+                        <Wifi size={20} />
+                      </div>
+                      <span
+                        className={cn(
+                          'text-[10px] font-black px-2 py-0.5 rounded-full border',
+                          capabilities.wifiTcpSupported
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                            : 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                        )}
+                      >
+                        {capabilities.wifiTcpSupported ? 'Native TCP Socket' : 'يتطلب Android APK'}
+                      </span>
+                    </div>
+                    <h3 className="text-base font-black text-white">Wi-Fi ELM327 (TCP Socket)</h3>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      مقبس TCP أصلي مربوط بشبكة Wi-Fi على Android للاتصال المباشر بـ <code className="font-mono text-indigo-300">192.168.0.10:35000</code> دون إعاقة من بيانات 4G.
+                    </p>
+                    <div className="grid grid-cols-3 gap-1.5" dir="ltr">
+                      <input
+                        type="text"
+                        value={wifiHost}
+                        onChange={e => setWifiHost(e.target.value)}
+                        placeholder="192.168.0.10"
+                        className="col-span-2 bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white font-mono"
+                      />
+                      <input
+                        type="text"
+                        value={wifiPort}
+                        onChange={e => setWifiPort(e.target.value)}
+                        placeholder="35000"
+                        className="bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white font-mono"
+                      />
+                    </div>
+                    {!capabilities.wifiTcpSupported && (
+                      <p className="text-[11px] text-amber-300 font-bold">
+                        متصفح الويب على Vercel لا يفتح TCP Socket نحو 192.168.0.10:35000 — استخدم Android APK.
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleConnectWifi}
+                    disabled={isConnecting}
+                    className="w-full py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white text-xs font-black flex items-center justify-center gap-2"
+                  >
+                    {isConnecting ? <Loader2 size={15} className="animate-spin" /> : <Wifi size={15} />}
+                    اتصال Wi-Fi TCP الحقيقي
+                  </button>
+                </div>
+
+                {/* 3. Cross-Device Live Relay */}
+                <div className="rounded-2xl border border-cyan-500/25 bg-cyan-950/15 p-5 flex flex-col justify-between gap-4">
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <div className="w-10 h-10 rounded-xl bg-cyan-500/20 border border-cyan-500/40 flex items-center justify-center text-cyan-300">
                         <Radio size={20} />
                       </div>
-                      <span className="text-[11px] font-black text-emerald-300">يعمل فوراً بين جهازين</span>
+                      <span className="text-[11px] font-black text-emerald-300">ربط شبكي بكود</span>
                     </div>
                     <h3 className="text-base font-black text-white">ربط هاتف ثانٍ أو جسر Wi-Fi (كود)</h3>
                     <p className="text-xs text-slate-300 leading-relaxed">
-                      افتح زر «تشغيل هذا الجهاز كمرسل» على الهاتف الثاني (أو شغّل جسر Wi-Fi Termux) واحصل على كود من 6 أرقام ثم أدخله هنا لاتصال بروتوكول ELM327 حقيقي عبر الشبكة.
+                      افتح وضع المرسل على هاتف آخر أو جسر Termux وأدخل الرمز من 6 أرقام لتمرير أوامر ELM327 عبر الخادم.
                     </p>
                     <input
                       type="text"
@@ -764,49 +1050,22 @@ export default function AiMechanicPage() {
                     type="button"
                     onClick={handleConnectRelay}
                     disabled={isConnecting || relayCodeInput.length !== 6}
-                    className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 text-xs font-black flex items-center justify-center gap-2"
+                    className="w-full py-2.5 rounded-xl bg-cyan-500/90 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 text-xs font-black flex items-center justify-center gap-2"
                   >
                     {isConnecting ? <Loader2 size={15} className="animate-spin" /> : <Radio size={15} />}
-                    اتصال حقيقي عبر الكود
+                    اتصال عبر الكود
                   </button>
                 </div>
 
-                {/* 1. BLE */}
-                <div className="rounded-2xl border border-cyan-500/25 bg-white/[0.03] p-5 flex flex-col justify-between gap-4">
-                  <div className="space-y-2">
-                    <div className="w-10 h-10 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-300">
-                      <Bluetooth size={20} />
-                    </div>
-                    <h3 className="text-base font-black text-white">Bluetooth BLE</h3>
-                    <p className="text-xs text-slate-300 leading-relaxed">
-                      لقطع ELM327 BLE الحقيقية (vLinker MC+, Vgate iCar BLE, OBDLink CX). <strong>ملاحظة:</strong> الاقتران العادي مع هاتف آخر لا يعطي خدمة BLE UART ما لم يشغل تطبيق BLE GATT Peripheral وفتح التطبيق في Chrome مباشرة خارج الإطار.
-                    </p>
-                    {!capabilities.bleSupported && (
-                      <p className="text-[11px] text-amber-300 font-bold">
-                        Web Bluetooth غير متاح داخل هذا المتصفح — افتح الرابط في Chrome مباشرة على Android/PC.
-                      </p>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleConnectBle}
-                    disabled={isConnecting}
-                    className="w-full py-2.5 rounded-xl bg-cyan-500/90 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-black flex items-center justify-center gap-2"
-                  >
-                    {isConnecting ? <Loader2 size={15} className="animate-spin" /> : <Bluetooth size={15} />}
-                    اكتشاف والاتصال بـ BLE
-                  </button>
-                </div>
-
-                {/* 2. Bluetooth Classic SPP / USB Serial */}
+                {/* 4. USB Serial (Desktop Only) */}
                 <div className="rounded-2xl border border-emerald-500/25 bg-white/[0.03] p-5 flex flex-col justify-between gap-4">
                   <div className="space-y-2">
                     <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-300">
                       <Usb size={20} />
                     </div>
-                    <h3 className="text-base font-black text-white">USB / Bluetooth SPP</h3>
+                    <h3 className="text-base font-black text-white">USB Serial (الحاسوب فقط)</h3>
                     <p className="text-xs text-slate-300 leading-relaxed">
-                      للكابلات USB ELM327 أو قطع Bluetooth Classic المقترنة بالكمبيوتر (COM Port) عند فتح التطبيق في Chrome/Edge على الحاسوب.
+                      لكابل USB ELM327 عند فتح المنصة على متصفح Chrome/Edge في الحاسوب الشخصي.
                     </p>
                     <select
                       value={serialBaud}
@@ -825,50 +1084,12 @@ export default function AiMechanicPage() {
                     className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-black flex items-center justify-center gap-2"
                   >
                     {isConnecting ? <Loader2 size={15} className="animate-spin" /> : <Usb size={15} />}
-                    اختيار المنفذ التسلسلي
+                    اختيار منفذ USB
                   </button>
                 </div>
 
-                {/* 3. Wi-Fi ELM327 Direct (LAN/Local Host) */}
-                <div className="rounded-2xl border border-indigo-500/25 bg-white/[0.03] p-5 flex flex-col justify-between gap-4">
-                  <div className="space-y-2">
-                    <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-300">
-                      <Wifi size={20} />
-                    </div>
-                    <h3 className="text-base font-black text-white">Wi-Fi ELM327 (مباشر)</h3>
-                    <p className="text-xs text-slate-300 leading-relaxed">
-                      يعمل مباشرة عند تشغيل الخادم محلياً بنفس شبكة Wi-Fi؛ أما عبر الإنترنت السحابي فاستخدم «جسر Wi-Fi بالكود» عبر Termux.
-                    </p>
-                    <div className="grid grid-cols-3 gap-1.5" dir="ltr">
-                      <input
-                        type="text"
-                        value={wifiHost}
-                        onChange={e => setWifiHost(e.target.value)}
-                        placeholder="192.168.0.10"
-                        className="col-span-2 bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white font-mono"
-                      />
-                      <input
-                        type="text"
-                        value={wifiPort}
-                        onChange={e => setWifiPort(e.target.value)}
-                        placeholder="35000"
-                        className="bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white font-mono"
-                      />
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleConnectWifi}
-                    disabled={isConnecting}
-                    className="w-full py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white text-xs font-black flex items-center justify-center gap-2"
-                  >
-                    {isConnecting ? <Loader2 size={15} className="animate-spin" /> : <Wifi size={15} />}
-                    اتصال Wi-Fi TCP
-                  </button>
-                </div>
-
-                {/* 4. Manual Mode (No Hardware) */}
-                <div className="rounded-2xl border border-amber-500/25 bg-white/[0.03] p-5 flex flex-col justify-between gap-4 md:col-span-2 lg:col-span-2">
+                {/* 5. Manual Mode (No Hardware) */}
+                <div className="rounded-2xl border border-amber-500/25 bg-white/[0.03] p-5 flex flex-col justify-between gap-4 md:col-span-2">
                   <div className="space-y-2">
                     <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-300">
                       <Keyboard size={20} />
@@ -1286,7 +1507,7 @@ export default function AiMechanicPage() {
                   <button
                     type="button"
                     onClick={handleRunAiDiagnosis}
-                    disabled={totalDtcsCount === 0 || aiLoading}
+                    disabled={(totalDtcsCount === 0 && !(protocol?.ecuResponding && livePoints.length > 0)) || aiLoading}
                     className="px-7 py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-45 text-slate-950 text-sm font-black flex items-center gap-2 shadow-lg"
                   >
                     {aiLoading ? <Loader2 size={17} className="animate-spin" /> : <Bot size={18} />}
@@ -1583,7 +1804,26 @@ export default function AiMechanicPage() {
         </div>
       )}
 
-      {/* === TAB 2: LIVE & HISTORICAL TELEMETRY CHARTS === */}
+      {/* === TAB 2: REAL CONNECTION TEST SCREEN === */}
+      {workspaceTab === 'connection_test' && (
+        <ConnectionTestPanel
+          report={connectionTestReport}
+          isTesting={isRunningConnectionTest}
+          isConnected={isConnected}
+          isNativeAndroid={capabilities.isNativeAndroid}
+          connectionError={connectionError}
+          onRunTest={() => {
+            if (transportRef.current) {
+              executeConnectionTest(transportRef.current);
+            }
+          }}
+          onReconnect={handleReconnectActive}
+          onSendRealDataToAi={handleRunAiDiagnosis}
+          aiLoading={aiLoading}
+        />
+      )}
+
+      {/* === TAB 3: LIVE & HISTORICAL TELEMETRY CHARTS === */}
       {workspaceTab === 'telemetry' && (
         <div className="space-y-4">
           {activeHistorySession && (

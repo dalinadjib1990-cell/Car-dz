@@ -1,241 +1,586 @@
-import React, { useState, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useSearchParams, Link } from 'react-router-dom';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { Ad } from '../types';
 import { AdCard } from '../components/AdCard';
-import SmartSearchAssistant, { SmartSearchFilters } from '../components/SmartSearchAssistant';
-import { Search as SearchIcon, Filter, X } from 'lucide-react';
-import { BRANDS, WILAYAS, FUEL_TYPES, ENGINES } from '../constants/data';
+import SmartSearchAssistant from '../components/SmartSearchAssistant';
+import {
+  Search as SearchIcon,
+  Filter,
+  X,
+  Award,
+  Phone,
+  MapPin,
+  Gauge,
+  Calendar,
+  Cpu,
+  Globe,
+  Sparkles,
+  ExternalLink,
+  CheckCircle2,
+  User,
+} from 'lucide-react';
+import {
+  BRANDS,
+  MODELS,
+  WILAYAS,
+  FUEL_TYPES,
+  ENGINES,
+  GEARBOXES,
+  ORIGIN_COUNTRIES,
+  getAdOriginCountry,
+} from '../constants/data';
 import { cn } from '../lib/utils';
 import { getStoredLocalAds, mergeAndDeduplicateAds } from '../utils/adUtils';
+import {
+  SmartSearchFilters,
+  SmartSearchResult,
+  applyAllSearchFilters,
+  scoreAndPickBestAd,
+} from '../utils/smartSearchEngine';
 
 export default function Search() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [allAds, setAllAds] = useState<Ad[]>(getStoredLocalAds);
-  const [ads, setAds] = useState<Ad[]>(getStoredLocalAds);
   const [loading, setLoading] = useState<boolean>(() => getStoredLocalAds().length === 0);
   const [showFilters, setShowFilters] = useState(false);
+  const [smartResult, setSmartResult] = useState<SmartSearchResult | null>(null);
+  const [revealBestPhone, setRevealBestPhone] = useState(false);
 
-  const aiQueryParam = searchParams.get('aiQuery') || '';
   const qParam = searchParams.get('q') || '';
   const brandParam = searchParams.get('brand') || '';
+  const modelParam = searchParams.get('model') || '';
   const wilayaParam = searchParams.get('wilaya') || '';
+  const originCountryParam = searchParams.get('originCountry') || '';
+  const engineParam = searchParams.get('engine') || '';
+  const gearboxParam = searchParams.get('gearbox') || '';
   const minPrice = searchParams.get('minPrice') || '';
   const maxPrice = searchParams.get('maxPrice') || '';
   const priceRange = searchParams.get('priceRange') || '';
   const mileageRange = searchParams.get('mileageRange') || '';
-  const maxMileageParam = searchParams.get('maxMileage') || '';
+  const minMileage = searchParams.get('minMileage') || '';
+  const maxMileage = searchParams.get('maxMileage') || '';
   const fuelType = searchParams.get('fuelType') || '';
-  const engineParam = searchParams.get('engine') || '';
   const minYear = searchParams.get('minYear') || '';
   const maxYear = searchParams.get('maxYear') || '';
+
+  const updateParam = (key: string, value: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (value && value.trim()) {
+      next.set(key, value);
+    } else {
+      next.delete(key);
+    }
+    if (key === 'brand') {
+      next.delete('model');
+    }
+    setSearchParams(next);
+  };
 
   useEffect(() => {
     const timer = setTimeout(() => {
       setLoading(false);
     }, 1500);
 
-    const applyFiltersToAds = (sourceAds: Ad[]) => {
-      setAllAds(sourceAds);
-      let results = sourceAds;
-
-      if (brandParam) {
-        results = results.filter(ad => ad.brand?.toLowerCase() === brandParam.toLowerCase());
+    const unsubscribe = onSnapshot(
+      collection(db, 'ads'),
+      (snap) => {
+        clearTimeout(timer);
+        const fsAds = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Ad));
+        setAllAds(mergeAndDeduplicateAds(fsAds));
+        setLoading(false);
+      },
+      (err) => {
+        console.warn('Firestore search notice:', err);
+        setAllAds(getStoredLocalAds());
+        setLoading(false);
       }
-      if (wilayaParam) {
-        results = results.filter(ad => ad.wilaya?.includes(wilayaParam) || wilayaParam.includes(ad.wilaya || ''));
-      }
-      if (fuelType) {
-        results = results.filter(ad => ad.fuelType === fuelType);
-      }
-      if (engineParam) {
-        const lowEng = engineParam.toLowerCase();
-        results = results.filter(ad =>
-          ad.engine?.toLowerCase().includes(lowEng) ||
-          ad.title?.toLowerCase().includes(lowEng) ||
-          ad.description?.toLowerCase().includes(lowEng)
-        );
-      }
-
-      if (qParam) {
-        const lowQ = qParam.toLowerCase();
-        results = results.filter(ad =>
-          ad.title?.toLowerCase().includes(lowQ) ||
-          ad.description?.toLowerCase().includes(lowQ) ||
-          ad.model?.toLowerCase().includes(lowQ) ||
-          ad.brand?.toLowerCase().includes(lowQ) ||
-          ad.engine?.toLowerCase().includes(lowQ)
-        );
-      }
-
-      if (minPrice) results = results.filter(ad => ad.price >= Number(minPrice));
-      if (maxPrice) results = results.filter(ad => ad.price <= Number(maxPrice));
-
-      if (priceRange) {
-        const factor = 10000;
-        const [min, max] = priceRange.split('-').map(Number);
-        if (max) {
-          results = results.filter(ad => ad.price >= min * factor && ad.price <= max * factor);
-        } else {
-          results = results.filter(ad => ad.price >= min * factor);
-        }
-      }
-
-      if (maxMileageParam) {
-        results = results.filter(ad => (ad.mileage || 0) <= Number(maxMileageParam));
-      }
-
-      if (mileageRange) {
-        if (mileageRange === '300000+') {
-          results = results.filter(ad => (ad.mileage || 0) >= 300000);
-        } else if (mileageRange === '<100000') {
-          results = results.filter(ad => (ad.mileage || 0) < 100000);
-        } else {
-          const [min, max] = mileageRange.split('-').map(Number);
-          results = results.filter(ad => (ad.mileage || 0) >= min && (ad.mileage || 0) <= max);
-        }
-      }
-
-      if (minYear) results = results.filter(ad => ad.year >= Number(minYear));
-      if (maxYear) results = results.filter(ad => ad.year <= Number(maxYear));
-
-      setAds(results);
-      setLoading(false);
-    };
-
-    const unsubscribe = onSnapshot(collection(db, 'ads'), (snap) => {
-      clearTimeout(timer);
-      const fsAds = snap.docs.map(d => ({ id: d.id, ...d.data() } as Ad));
-      const combined = mergeAndDeduplicateAds(fsAds);
-      applyFiltersToAds(combined);
-    }, (err) => {
-      console.warn('Firestore search notice:', err);
-      applyFiltersToAds(getStoredLocalAds());
-    });
+    );
 
     return () => {
       clearTimeout(timer);
       unsubscribe();
     };
-  }, [qParam, brandParam, wilayaParam, minPrice, maxPrice, priceRange, mileageRange, maxMileageParam, fuelType, engineParam, minYear, maxYear]);
+  }, []);
 
-  const handleApplyAIFilters = (filters: SmartSearchFilters) => {
-    const nextParams = new URLSearchParams();
-    if (aiQueryParam) nextParams.set('aiQuery', aiQueryParam);
-    if (filters.brand) nextParams.set('brand', filters.brand);
-    if (filters.wilaya) nextParams.set('wilaya', filters.wilaya);
-    if (filters.fuelType) nextParams.set('fuelType', filters.fuelType);
-    if (filters.engine) nextParams.set('engine', filters.engine);
-    if (filters.minPrice) nextParams.set('minPrice', String(filters.minPrice));
-    if (filters.maxPrice) nextParams.set('maxPrice', String(filters.maxPrice));
-    if (filters.maxMileage) nextParams.set('maxMileage', String(filters.maxMileage));
-    if (filters.minYear) nextParams.set('minYear', String(filters.minYear));
-    if (filters.maxYear) nextParams.set('maxYear', String(filters.maxYear));
-    if (filters.searchText) nextParams.set('q', filters.searchText);
-    setSearchParams(nextParams);
-  };
-
-  const updateSingleParam = (key: string, val: string) => {
-    const next = new URLSearchParams(searchParams);
-    if (val) {
-      next.set(key, val);
-    } else {
-      next.delete(key);
+  const ads = useMemo(() => {
+    let effectiveMinPrice = minPrice;
+    let effectiveMaxPrice = maxPrice;
+    if (priceRange && !minPrice && !maxPrice) {
+      const factor = 10000;
+      const [minR, maxR] = priceRange.split('-').map(Number);
+      if (minR) effectiveMinPrice = String(minR * factor);
+      if (maxR) effectiveMaxPrice = String(maxR * factor);
     }
+
+    let effectiveMinMileage = minMileage;
+    let effectiveMaxMileage = maxMileage;
+    if (mileageRange && !minMileage && !maxMileage) {
+      if (mileageRange === '300000+') {
+        effectiveMinMileage = '300000';
+      } else if (mileageRange === '<100000') {
+        effectiveMaxMileage = '99999';
+      } else {
+        const [minM, maxM] = mileageRange.split('-').map(Number);
+        if (minM) effectiveMinMileage = String(minM);
+        if (maxM) effectiveMaxMileage = String(maxM);
+      }
+    }
+
+    const activeFilters: SmartSearchFilters = {
+      q: qParam,
+      brand: brandParam,
+      model: modelParam,
+      wilaya: wilayaParam,
+      originCountry: originCountryParam,
+      fuelType,
+      engine: engineParam,
+      gearbox: gearboxParam,
+      minYear,
+      maxYear,
+      minPrice: effectiveMinPrice,
+      maxPrice: effectiveMaxPrice,
+      minMileage: effectiveMinMileage,
+      maxMileage: effectiveMaxMileage,
+    };
+
+    return applyAllSearchFilters(allAds, activeFilters);
+  }, [
+    allAds,
+    qParam,
+    brandParam,
+    modelParam,
+    wilayaParam,
+    originCountryParam,
+    engineParam,
+    gearboxParam,
+    minPrice,
+    maxPrice,
+    priceRange,
+    mileageRange,
+    minMileage,
+    maxMileage,
+    fuelType,
+    minYear,
+    maxYear,
+  ]);
+
+  // Keep a fallback best option ready even for manual specialized filter queries
+  const autoBestPick = useMemo(() => {
+    if (smartResult?.bestAd) {
+      return {
+        ad: smartResult.bestAd,
+        score: smartResult.bestMatchScore,
+        reason: smartResult.bestMatchReason,
+        summary: smartResult.summary,
+        isAi: smartResult.usedAi,
+      };
+    }
+    const hasAnyFilter = Boolean(
+      qParam ||
+        brandParam ||
+        modelParam ||
+        wilayaParam ||
+        originCountryParam ||
+        engineParam ||
+        gearboxParam ||
+        fuelType ||
+        minPrice ||
+        maxPrice ||
+        priceRange ||
+        mileageRange ||
+        minMileage ||
+        maxMileage ||
+        minYear ||
+        maxYear
+    );
+    if (!hasAnyFilter || ads.length === 0) return null;
+    const scored = scoreAndPickBestAd(ads, allAds, qParam, {
+      brand: brandParam,
+      model: modelParam,
+      wilaya: wilayaParam,
+      originCountry: originCountryParam,
+      fuelType,
+      engine: engineParam,
+      maxPrice,
+      maxMileage,
+    });
+    if (!scored.bestAd) return null;
+    return {
+      ad: scored.bestAd,
+      score: scored.score,
+      reason: scored.reason,
+      summary: `تمت تصفية ${ads.length} سيارة وترشيح الأفضل حسب شروطك.`,
+      isAi: false,
+    };
+  }, [
+    smartResult,
+    ads,
+    allAds,
+    qParam,
+    brandParam,
+    modelParam,
+    wilayaParam,
+    originCountryParam,
+    engineParam,
+    gearboxParam,
+    fuelType,
+    minPrice,
+    maxPrice,
+    priceRange,
+    mileageRange,
+    minMileage,
+    maxMileage,
+    minYear,
+    maxYear,
+  ]);
+
+  const handleSmartResult = (result: SmartSearchResult, rawQuery: string) => {
+    setSmartResult(result);
+    setRevealBestPhone(false);
+
+    const next = new URLSearchParams();
+    const f = result.extractedFilters;
+    if (f.q) next.set('q', f.q);
+    else if (rawQuery && !f.brand && !f.wilaya && !f.originCountry && !f.fuelType && !f.maxPrice) {
+      next.set('q', rawQuery);
+    }
+    if (f.brand) next.set('brand', f.brand);
+    if (f.model) next.set('model', f.model);
+    if (f.wilaya) next.set('wilaya', f.wilaya);
+    if (f.originCountry) next.set('originCountry', f.originCountry);
+    if (f.fuelType) next.set('fuelType', f.fuelType);
+    if (f.engine) next.set('engine', f.engine);
+    if (f.gearbox) next.set('gearbox', f.gearbox);
+    if (f.minYear) next.set('minYear', f.minYear);
+    if (f.maxYear) next.set('maxYear', f.maxYear);
+    if (f.minPrice) next.set('minPrice', f.minPrice);
+    if (f.maxPrice) next.set('maxPrice', f.maxPrice);
+    if (f.minMileage) next.set('minMileage', f.minMileage);
+    if (f.maxMileage) next.set('maxMileage', f.maxMileage);
+
     setSearchParams(next);
   };
 
+  const resetAllFilters = () => {
+    setSmartResult(null);
+    setRevealBestPhone(false);
+    setSearchParams({});
+  };
+
+  const availableModels = brandParam && MODELS[brandParam] ? MODELS[brandParam] : [];
+
   return (
-    <div className="max-w-7xl mx-auto px-4 py-10 space-y-8" dir="rtl">
+    <div className="max-w-7xl mx-auto px-4 py-10 space-y-8">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h1 className="text-3xl sm:text-4xl font-black tracking-tighter">نتائج البحث</h1>
-          <p className="text-white/40 tabular-nums">وجدنا {ads.length} سيارة مطابقة لبحثك</p>
+          <h1 className="text-3xl sm:text-4xl font-black tracking-tighter">البحث المتخصص والذكي</h1>
+          <p className="text-white/50 text-sm mt-1">
+            فلترة دقيقة حسب الولاية، المسافة، الماركة، الموديل، المحرك، السنة، السعر، وبلد التصنيع • ({ads.length} سيارة مطابقة)
+          </p>
         </div>
         <button
           onClick={() => setShowFilters(!showFilters)}
-          className="flex items-center gap-2 btn-secondary md:hidden self-start"
+          className="flex items-center justify-center gap-2 btn-secondary lg:hidden"
         >
-          <Filter size={20} />
-          تصفية يدوية
+          <Filter size={18} />
+          الفلاتر المتخصصة
         </button>
       </div>
 
-      {/* Smart AI Search & Filter Assistant */}
+      {/* Smart AI Search Assistant */}
       <SmartSearchAssistant
         allAds={allAds}
-        initialQuery={aiQueryParam}
-        onApplyFilters={handleApplyAIFilters}
-        onResetFilters={() => setSearchParams({})}
+        initialQuery={qParam}
+        autoRun={searchParams.get('smart') === '1'}
+        onSmartResult={handleSmartResult}
       />
 
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-10">
-        {/* Filters Sidebar */}
-        <aside className={cn(
-          'lg:block space-y-8',
-          showFilters ? 'fixed inset-0 z-[60] bg-[#0a0a0a]/95 backdrop-blur-md p-8 overflow-y-auto' : 'hidden'
-        )}>
-          <div className="flex items-center justify-between lg:hidden">
-            <h2 className="text-2xl font-bold">تصفية النتائج</h2>
-            <button onClick={() => setShowFilters(false)}><X size={24} /></button>
+      {/* Best Option Recommendation + Direct Seller Contact Info */}
+      {autoBestPick && (
+        <div className="glass-card border-2 border-emerald-500/45 bg-gradient-to-br from-emerald-950/50 via-[#0d141b] to-cyan-950/35 p-5 sm:p-6 space-y-5 shadow-[0_0_40px_rgba(16,185,129,0.18)]">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
+                <Award size={22} />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm sm:text-base font-black text-emerald-300">
+                    أفضل خيار مناسب لبحثك
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-emerald-500 text-slate-950">
+                    نسبة التطابق {autoBestPick.score}%
+                  </span>
+                  {autoBestPick.isAi && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/35 flex items-center gap-1">
+                      <Sparkles size={10} /> اختيار الذكاء الاصطناعي
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-300 mt-0.5">{autoBestPick.reason}</p>
+              </div>
+            </div>
+
+            <Link
+              to={`/ad/${autoBestPick.ad.id}`}
+              className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-black text-white flex items-center gap-1.5 transition-all"
+            >
+              <span>عرض الصور والتفاصيل</span>
+              <ExternalLink size={14} />
+            </Link>
           </div>
 
-          <div className="space-y-6">
-            <div className="space-y-3">
-              <h4 className="font-bold text-sm text-white/60">الماركة</h4>
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
+            <Link
+              to={`/ad/${autoBestPick.ad.id}`}
+              className="md:col-span-4 aspect-video rounded-2xl overflow-hidden border border-white/15 block group"
+            >
+              <img
+                src={
+                  autoBestPick.ad.images?.[0] ||
+                  'https://images.unsplash.com/photo-1494976388531-d1058494cdd8?auto=format&fit=crop&q=80&w=800'
+                }
+                alt={autoBestPick.ad.title}
+                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+              />
+            </Link>
+
+            <div className="md:col-span-5 space-y-3">
+              <div>
+                <h3 className="text-xl font-black text-white">{autoBestPick.ad.title}</h3>
+                <p className="text-2xl font-black text-emerald-400 mt-1">
+                  {autoBestPick.ad.price?.toLocaleString()} دج
+                  <span className="text-xs text-slate-300 font-bold mr-2">
+                    ({Math.round((autoBestPick.ad.price || 0) / 10000)} مليون سنتيم)
+                  </span>
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                <div className="bg-black/35 px-2.5 py-1.5 rounded-lg border border-white/10 flex items-center gap-1.5">
+                  <MapPin size={13} className="text-emerald-400 shrink-0" />
+                  <span className="truncate">{autoBestPick.ad.wilaya || 'الجزائر'}</span>
+                </div>
+                <div className="bg-black/35 px-2.5 py-1.5 rounded-lg border border-white/10 flex items-center gap-1.5">
+                  <Calendar size={13} className="text-cyan-400 shrink-0" />
+                  <span>{autoBestPick.ad.year}</span>
+                </div>
+                <div className="bg-black/35 px-2.5 py-1.5 rounded-lg border border-white/10 flex items-center gap-1.5">
+                  <Gauge size={13} className="text-amber-400 shrink-0" />
+                  <span className="truncate">{autoBestPick.ad.mileage?.toLocaleString() || '---'} كم</span>
+                </div>
+                <div className="bg-black/35 px-2.5 py-1.5 rounded-lg border border-white/10 flex items-center gap-1.5">
+                  <Cpu size={13} className="text-purple-400 shrink-0" />
+                  <span className="truncate">{autoBestPick.ad.engine || autoBestPick.ad.fuelType}</span>
+                </div>
+                <div className="bg-black/35 px-2.5 py-1.5 rounded-lg border border-white/10 flex items-center gap-1.5 col-span-2 sm:col-span-2">
+                  <Globe size={13} className="text-emerald-400 shrink-0" />
+                  <span>تصنيع: {getAdOriginCountry(autoBestPick.ad.brand, autoBestPick.ad.originCountry)}</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Seller Contact Box on Best Option */}
+            <div className="md:col-span-3 bg-black/45 rounded-2xl p-4 border border-emerald-500/30 space-y-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/20 flex items-center justify-center text-emerald-300 shrink-0">
+                  <User size={18} />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[10px] text-slate-400 font-bold">معلومات اتصال البائع</p>
+                  <p className="text-sm font-black text-white truncate">{autoBestPick.ad.sellerName || 'البائع'}</p>
+                </div>
+              </div>
+
+              {autoBestPick.ad.showPhone !== false && autoBestPick.ad.sellerPhone ? (
+                revealBestPhone ? (
+                  <a
+                    href={`tel:${autoBestPick.ad.sellerPhone}`}
+                    className="w-full py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 transition-all"
+                  >
+                    <Phone size={15} />
+                    <span dir="ltr">{autoBestPick.ad.sellerPhone}</span>
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setRevealBestPhone(true)}
+                    className="w-full py-2.5 px-3 rounded-xl bg-brand-green hover:bg-brand-green/90 text-white font-black text-xs flex items-center justify-center gap-2 transition-all"
+                  >
+                    <Phone size={15} />
+                    <span>إظهار رقم الهاتف ({autoBestPick.ad.sellerPhone.slice(0, 4)}...)</span>
+                  </button>
+                )
+              ) : (
+                <div className="text-xs text-slate-400 bg-white/5 rounded-xl p-2 text-center">
+                  الرقم مخفي — تواصل عبر المراسلة في الإعلان
+                </div>
+              )}
+
+              <Link
+                to={`/ad/${autoBestPick.ad.id}`}
+                className="w-full py-2 px-3 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all"
+              >
+                <CheckCircle2 size={14} className="text-emerald-400" />
+                <span>الدخول للمنشور</span>
+              </Link>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-4 gap-8 lg:gap-10">
+        {/* Specialized Filters Sidebar */}
+        <aside
+          className={cn(
+            'lg:block space-y-6',
+            showFilters ? 'fixed inset-0 z-[60] bg-[#0a0a0a]/95 backdrop-blur-md p-6 overflow-y-auto' : 'hidden'
+          )}
+        >
+          <div className="flex items-center justify-between lg:hidden pb-2 border-b border-white/10">
+            <h2 className="text-xl font-black">فلاتر البحث المتخصصة</h2>
+            <button onClick={() => setShowFilters(false)} className="p-2 rounded-lg bg-white/10">
+              <X size={20} />
+            </button>
+          </div>
+
+          <div className="glass-card p-5 space-y-5 border border-white/10">
+            {/* Free text keyword */}
+            <div className="space-y-2">
+              <h4 className="font-bold text-xs uppercase tracking-widest text-white/50">كلمات مفتاحية</h4>
+              <input
+                type="text"
+                placeholder="مثال: نظيفة، بواط أوتوماتيك، أول يد..."
+                value={qParam}
+                onChange={(e) => updateParam('q', e.target.value)}
+                className="input-field !py-2.5 text-sm"
+              />
+            </div>
+
+            {/* Origin Country */}
+            <div className="space-y-2">
+              <h4 className="font-bold text-xs uppercase tracking-widest text-white/50">بلد التصنيع (المنشأ)</h4>
+              <select
+                value={originCountryParam}
+                onChange={(e) => updateParam('originCountry', e.target.value)}
+                className="input-field appearance-none !py-2.5 text-sm"
+              >
+                <option value="" className="bg-[#0a0a0a]">كل البلدان</option>
+                {ORIGIN_COUNTRIES.map((c) => (
+                  <option key={c} value={c} className="bg-[#0a0a0a]">{c}</option>
+                ))}
+              </select>
+            </div>
+
+            {/* Brand */}
+            <div className="space-y-2">
+              <h4 className="font-bold text-xs uppercase tracking-widest text-white/50">الماركة (النوع)</h4>
               <select
                 value={brandParam}
-                onChange={(e) => updateSingleParam('brand', e.target.value)}
-                className="input-field appearance-none"
+                onChange={(e) => updateParam('brand', e.target.value)}
+                className="input-field appearance-none !py-2.5 text-sm"
               >
                 <option value="" className="bg-[#0a0a0a]">كل الماركات</option>
-                {BRANDS.map(b => <option key={b} value={b} className="bg-[#0a0a0a]">{b}</option>)}
+                {BRANDS.map((b) => (
+                  <option key={b} value={b} className="bg-[#0a0a0a]">{b}</option>
+                ))}
               </select>
             </div>
 
-            <div className="space-y-3">
-              <h4 className="font-bold text-sm text-white/60">الولاية</h4>
+            {/* Model */}
+            <div className="space-y-2">
+              <h4 className="font-bold text-xs uppercase tracking-widest text-white/50">الموديل</h4>
+              {availableModels.length > 0 ? (
+                <select
+                  value={modelParam}
+                  onChange={(e) => updateParam('model', e.target.value)}
+                  className="input-field appearance-none !py-2.5 text-sm"
+                >
+                  <option value="" className="bg-[#0a0a0a]">كل موديلات {brandParam}</option>
+                  {availableModels.map((m) => (
+                    <option key={m} value={m} className="bg-[#0a0a0a]">{m}</option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  placeholder="مثال: Clio 4, Golf 7, Symbol..."
+                  value={modelParam}
+                  onChange={(e) => updateParam('model', e.target.value)}
+                  className="input-field !py-2.5 text-sm"
+                />
+              )}
+            </div>
+
+            {/* Wilaya */}
+            <div className="space-y-2">
+              <h4 className="font-bold text-xs uppercase tracking-widest text-white/50">الولاية</h4>
               <select
                 value={wilayaParam}
-                onChange={(e) => updateSingleParam('wilaya', e.target.value)}
-                className="input-field appearance-none"
+                onChange={(e) => updateParam('wilaya', e.target.value)}
+                className="input-field appearance-none !py-2.5 text-sm"
               >
                 <option value="" className="bg-[#0a0a0a]">كل الولايات</option>
-                {WILAYAS.map(w => <option key={w} value={w} className="bg-[#0a0a0a]">{w}</option>)}
+                {WILAYAS.map((w) => (
+                  <option key={w} value={w} className="bg-[#0a0a0a]">{w}</option>
+                ))}
               </select>
             </div>
 
-            <div className="space-y-3">
-              <h4 className="font-bold text-sm text-white/60">المحرك</h4>
-              <select
-                value={engineParam}
-                onChange={(e) => updateSingleParam('engine', e.target.value)}
-                className="input-field appearance-none"
-              >
-                <option value="" className="bg-[#0a0a0a]">كل المحركات</option>
-                {ENGINES.map(eng => <option key={eng} value={eng} className="bg-[#0a0a0a]">{eng}</option>)}
-              </select>
+            {/* Engine & Fuel & Gearbox */}
+            <div className="grid grid-cols-1 gap-4">
+              <div className="space-y-2">
+                <h4 className="font-bold text-xs uppercase tracking-widest text-white/50">نوع المحرك</h4>
+                <select
+                  value={engineParam}
+                  onChange={(e) => updateParam('engine', e.target.value)}
+                  className="input-field appearance-none !py-2.5 text-sm"
+                >
+                  <option value="" className="bg-[#0a0a0a]">كل المحركات</option>
+                  {ENGINES.map((eng) => (
+                    <option key={eng} value={eng} className="bg-[#0a0a0a]">{eng}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="font-bold text-xs uppercase tracking-widest text-white/50">نوع الوقود</h4>
+                <select
+                  value={fuelType}
+                  onChange={(e) => updateParam('fuelType', e.target.value)}
+                  className="input-field appearance-none !py-2.5 text-sm"
+                >
+                  <option value="" className="bg-[#0a0a0a]">كل أنواع الوقود</option>
+                  {FUEL_TYPES.map((f) => (
+                    <option key={f} value={f} className="bg-[#0a0a0a]">{f}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="font-bold text-xs uppercase tracking-widest text-white/50">علبة السرعة</h4>
+                <select
+                  value={gearboxParam}
+                  onChange={(e) => updateParam('gearbox', e.target.value)}
+                  className="input-field appearance-none !py-2.5 text-sm"
+                >
+                  <option value="" className="bg-[#0a0a0a]">الكل</option>
+                  {GEARBOXES.map((g) => (
+                    <option key={g} value={g} className="bg-[#0a0a0a]">{g}</option>
+                  ))}
+                </select>
+              </div>
             </div>
 
-            <div className="space-y-3">
-              <h4 className="font-bold text-sm text-white/60">نوع الطاقة</h4>
-              <select
-                value={fuelType}
-                onChange={(e) => updateSingleParam('fuelType', e.target.value)}
-                className="input-field appearance-none"
-              >
-                <option value="" className="bg-[#0a0a0a]">كل الأنواع</option>
-                {FUEL_TYPES.map(f => <option key={f} value={f} className="bg-[#0a0a0a]">{f}</option>)}
-              </select>
-            </div>
-
-            <div className="space-y-3">
-              <h4 className="font-bold text-sm text-white/60">نطاق السعر (مليون سنتيم)</h4>
+            {/* Price Range & Exact DZD */}
+            <div className="space-y-2">
+              <h4 className="font-bold text-xs uppercase tracking-widest text-white/50">السعر (مليون سنتيم)</h4>
               <select
                 value={priceRange}
-                onChange={(e) => updateSingleParam('priceRange', e.target.value)}
-                className="input-field appearance-none"
+                onChange={(e) => updateParam('priceRange', e.target.value)}
+                className="input-field appearance-none !py-2.5 text-sm"
               >
                 <option value="" className="bg-[#0a0a0a]">كل الأسعار</option>
                 <option value="20-50" className="bg-[#0a0a0a]">20 - 50 مليون</option>
@@ -247,108 +592,114 @@ export default function Search() {
                 <option value="250-300" className="bg-[#0a0a0a]">250 - 300 مليون</option>
                 <option value="300" className="bg-[#0a0a0a]">أكثر من 300 مليون</option>
               </select>
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <input
+                  type="number"
+                  placeholder="من (دج)"
+                  value={minPrice}
+                  onChange={(e) => updateParam('minPrice', e.target.value)}
+                  className="input-field !py-2 text-xs"
+                />
+                <input
+                  type="number"
+                  placeholder="إلى (دج)"
+                  value={maxPrice}
+                  onChange={(e) => updateParam('maxPrice', e.target.value)}
+                  className="input-field !py-2 text-xs"
+                />
+              </div>
             </div>
 
-            <div className="space-y-3">
-              <h4 className="font-bold text-sm text-white/60">المسافة المقطوعة (كم)</h4>
+            {/* Mileage Preset + Exact */}
+            <div className="space-y-2">
+              <h4 className="font-bold text-xs uppercase tracking-widest text-white/50">المسافة المقطوعة (كم)</h4>
               <select
                 value={mileageRange}
-                onChange={(e) => updateSingleParam('mileageRange', e.target.value)}
-                className="input-field appearance-none"
+                onChange={(e) => updateParam('mileageRange', e.target.value)}
+                className="input-field appearance-none !py-2.5 text-sm"
               >
                 <option value="" className="bg-[#0a0a0a]">كل المسافات</option>
-                <option value="<100000" className="bg-[#0a0a0a]">أقل من 100 ألف</option>
-                <option value="100000-200000" className="bg-[#0a0a0a]">100 ألف - 200 ألف</option>
-                <option value="200000-300000" className="bg-[#0a0a0a]">200 ألف - 300 ألف</option>
-                <option value="300000+" className="bg-[#0a0a0a]">أكثر من 300 ألف</option>
+                <option value="<100000" className="bg-[#0a0a0a]">أقل من 100 ألف كم</option>
+                <option value="100000-200000" className="bg-[#0a0a0a]">100 ألف - 200 ألف كم</option>
+                <option value="200000-300000" className="bg-[#0a0a0a]">200 ألف - 300 ألف كم</option>
+                <option value="300000+" className="bg-[#0a0a0a]">أكثر من 300 ألف كم</option>
               </select>
-            </div>
-
-            <div className="space-y-3">
-              <h4 className="font-bold text-sm text-white/60">السعر (دج)</h4>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2 pt-1">
                 <input
                   type="number"
-                  placeholder="من"
-                  value={minPrice}
-                  onChange={(e) => updateSingleParam('minPrice', e.target.value)}
-                  className="input-field !py-2 text-base tabular-nums"
+                  placeholder="من (كم)"
+                  value={minMileage}
+                  onChange={(e) => updateParam('minMileage', e.target.value)}
+                  className="input-field !py-2 text-xs"
                 />
                 <input
                   type="number"
-                  placeholder="إلى"
-                  value={maxPrice}
-                  onChange={(e) => updateSingleParam('maxPrice', e.target.value)}
-                  className="input-field !py-2 text-base tabular-nums"
+                  placeholder="أقصى (كم)"
+                  value={maxMileage}
+                  onChange={(e) => updateParam('maxMileage', e.target.value)}
+                  className="input-field !py-2 text-xs"
                 />
               </div>
             </div>
 
-            <div className="space-y-3">
-              <h4 className="font-bold text-sm text-white/60">السنة</h4>
+            {/* Year Range */}
+            <div className="space-y-2">
+              <h4 className="font-bold text-xs uppercase tracking-widest text-white/50">سنة التصنيع</h4>
               <div className="grid grid-cols-2 gap-2">
                 <input
                   type="number"
-                  placeholder="من"
+                  placeholder="من سنة"
                   value={minYear}
-                  onChange={(e) => updateSingleParam('minYear', e.target.value)}
-                  className="input-field !py-2 text-base tabular-nums"
+                  onChange={(e) => updateParam('minYear', e.target.value)}
+                  className="input-field !py-2 text-xs"
                 />
                 <input
                   type="number"
-                  placeholder="إلى"
+                  placeholder="إلى سنة"
                   value={maxYear}
-                  onChange={(e) => updateSingleParam('maxYear', e.target.value)}
-                  className="input-field !py-2 text-base tabular-nums"
+                  onChange={(e) => updateParam('maxYear', e.target.value)}
+                  className="input-field !py-2 text-xs"
                 />
               </div>
             </div>
 
-            <div className="space-y-4 pt-4">
-              <button
-                onClick={() => setSearchParams({})}
-                className="w-full py-3 bg-white/5 hover:bg-white/10 text-white/60 hover:text-white rounded-xl font-bold text-sm transition-all"
-              >
-                إعادة ضبط الفلاتر
-              </button>
-            </div>
+            <button
+              onClick={resetAllFilters}
+              className="w-full py-3 bg-white/5 hover:bg-white/10 text-white/60 hover:text-white rounded-xl font-bold text-xs transition-all border border-white/10"
+            >
+              إعادة ضبط جميع الفلاتر
+            </button>
           </div>
 
           {showFilters && (
-            <button
-              onClick={() => setShowFilters(false)}
-              className="w-full btn-primary mt-8"
-            >
-              تطبيق التصفية
+            <button onClick={() => setShowFilters(false)} className="w-full btn-primary mt-4">
+              عرض {ads.length} نتيجة
             </button>
           )}
         </aside>
 
         {/* Results Grid */}
-        <div className="lg:col-span-3">
+        <div className="lg:col-span-3 space-y-6">
           {loading ? (
             <div className="grid grid-cols-2 sm:grid-cols-2 xl:grid-cols-3 gap-4 md:gap-6">
-              {[1, 2, 3, 4, 5, 6].map(i => (
+              {[1, 2, 3, 4, 5, 6].map((i) => (
                 <div key={i} className="glass-card aspect-[16/20] animate-pulse"></div>
               ))}
             </div>
           ) : ads.length > 0 ? (
             <div className="grid grid-cols-2 sm:grid-cols-2 xl:grid-cols-3 gap-4 md:gap-6">
-              {ads.map(ad => (
+              {ads.map((ad) => (
                 <AdCard key={ad.id} ad={ad} />
               ))}
             </div>
           ) : (
-            <div className="text-center py-32 glass-card space-y-4">
+            <div className="text-center py-24 glass-card space-y-4">
               <div className="w-20 h-20 bg-white/5 rounded-full flex items-center justify-center mx-auto">
                 <SearchIcon size={32} className="text-white/20" />
               </div>
-              <p className="text-white/60 font-bold">لم نجد أي سيارة تطابق معايير الفلترة الحالية</p>
-              <button
-                onClick={() => setSearchParams({})}
-                className="text-brand-green font-bold hover:underline"
-              >
-                إعادة ضبط البحث وعرض جميع الإعلانات
+              <p className="text-white/50 font-bold">لم نجد أي سيارة تطابق جميع هذه الشروط حرفياً</p>
+              <button onClick={resetAllFilters} className="text-brand-green font-bold hover:underline">
+                إعادة ضبط البحث وعرض كل السيارات
               </button>
             </div>
           )}

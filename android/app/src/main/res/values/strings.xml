@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Car DZ</string>
+    <string name="title_activity_main">Car DZ</string>
+    <string name="package_name">dz.marketauto.cardz</string>
+    <string name="custom_url_scheme">dz.marketauto.cardz</string>
+</resources>

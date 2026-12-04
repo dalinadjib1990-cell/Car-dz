@@ -7,14 +7,18 @@ import { Chat, Message } from '../types';
 import { handleFirestoreError, OperationType } from '../lib/firestore-errors';
 import { Send, User, Search, MoreVertical, Phone, MessageSquare, Volume2, VolumeX, ArrowRight, CheckCircle2, Image as ImageIcon, Trash2, Edit2, X, Loader2, Bot, AlertTriangle, Eye } from 'lucide-react';
 import { deleteSingleMessage, deleteFullChat } from '../services/chatService';
+import { uploadToCloudinary } from '../lib/cloudinary';
 import { toast } from 'sonner';
 import { cn } from '../lib/utils';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import Markdown from 'react-markdown';
 
 import rehypeRaw from 'rehype-raw';
-
-const NOTIFICATION_SOUND = 'https://assets.mixkit.co/active_storage/sfx/2358/2358-preview.mp3';
+import {
+  getNotificationPrefs,
+  saveNotificationPrefs,
+  playCarsMessageSound,
+} from '../services/notificationService';
 
 function cleanMessageText(rawText: string): string {
   if (!rawText) return '';
@@ -91,7 +95,7 @@ export default function Messages({ isWidget = false, initialChatId }: { isWidget
   const [messages, setMessages] = useState<Message[]>([]);
   const [newMessage, setNewMessage] = useState('');
   const [isOtherTyping, setIsOtherTyping] = useState(false);
-  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [soundEnabled, setSoundEnabled] = useState(() => getNotificationPrefs().carsSoundEnabled);
   const [activeAd, setActiveAd] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [profiles, setProfiles] = useState<Record<string, any>>({});
@@ -165,10 +169,15 @@ export default function Messages({ isWidget = false, initialChatId }: { isWidget
     }
   }, [chats]);
 
+  useEffect(() => {
+    const syncSound = () => setSoundEnabled(getNotificationPrefs().carsSoundEnabled);
+    window.addEventListener('notification_prefs_updated', syncSound);
+    return () => window.removeEventListener('notification_prefs_updated', syncSound);
+  }, []);
+
   const playNotificationSound = () => {
     if (soundEnabled) {
-      const audio = new Audio(NOTIFICATION_SOUND);
-      audio.play().catch(e => console.log('Sound play error:', e));
+      playCarsMessageSound();
     }
   };
 
@@ -275,15 +284,6 @@ export default function Messages({ isWidget = false, initialChatId }: { isWidget
           return getTime(b.updatedAt) - getTime(a.updatedAt);
         });
 
-        snap.docChanges().forEach((change) => {
-          if (change.type === 'modified') {
-            const data = change.doc.data();
-            if (data.lastMessage && data.updatedAt && data.lastSenderId !== user.uid) {
-              playNotificationSound();
-            }
-          }
-        });
-        
         setChats(updatedChats);
         setLoading(false);
       }, (error) => {
@@ -569,22 +569,13 @@ export default function Messages({ isWidget = false, initialChatId }: { isWidget
     if (!file || !user) return;
 
     setUploading(true);
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('upload_preset', 'market_auto_dz');
-
     try {
-      const res = await fetch('https://api.cloudinary.com/v1_1/dcegf2b44/image/upload', {
-        method: 'POST',
-        body: formData
-      });
-      const data = await res.json();
-      if (data.secure_url) {
-        await handleSendMessage(undefined, '', data.secure_url);
-      }
-    } catch (error) {
-      toast.error('فشل رفع الصورة');
+      const url = await uploadToCloudinary(file);
+      await handleSendMessage(undefined, '', url);
+    } catch (error: any) {
+      toast.error(error?.message || 'فشل رفع الصورة');
     } finally {
+      e.target.value = '';
       setUploading(false);
     }
   };
@@ -762,12 +753,17 @@ export default function Messages({ isWidget = false, initialChatId }: { isWidget
                   <X size={18} />
                 </button>
                 <button 
-                  onClick={() => setSoundEnabled(!soundEnabled)}
+                  onClick={() => {
+                    const next = !soundEnabled;
+                    setSoundEnabled(next);
+                    saveNotificationPrefs({ carsSoundEnabled: next });
+                    if (next) playCarsMessageSound(true);
+                  }}
                   className={cn(
                     "p-2 rounded-xl transition-all",
                     soundEnabled ? "bg-brand-green/10 text-brand-green" : "bg-white/5 text-white/20"
                   )}
-                  title={soundEnabled ? "إيقاف الصوت" : "تفعيل الصوت"}
+                  title={soundEnabled ? "إيقاف صوت رسائل السيارات" : "تفعيل صوت رسائل السيارات"}
                 >
                   {soundEnabled ? <Volume2 size={18} /> : <VolumeX size={18} />}
                 </button>

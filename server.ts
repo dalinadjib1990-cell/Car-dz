@@ -1,10 +1,8 @@
 import fs from 'fs';
-import net from 'net';
-import crypto from 'crypto';
 import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
-import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
+import { GoogleGenAI, Type } from "@google/genai";
 import * as dotenv from "dotenv";
 
 dotenv.config();
@@ -49,10 +47,6 @@ async function startServer() {
       .replace(/color:\s*>/gi, 'color:')
       .replace(/<span style="color:>\s*/gi, '<span style="color: ');
   }
-
-  // Grounding cache & 429 circuit breaker to protect free-tier Search Grounding quota
-  const groundingCache = new Map<string, { brief: string; sources: { title: string; uri: string }[]; expiresAt: number }>();
-  let groundingCooldownUntil = 0;
 
   // API Route for AI Car Assessment
   app.post("/api/gemini/assess-car", async (req, res) => {
@@ -135,7 +129,7 @@ ${userMessage}
 
       // Try keys randomly or sequentially until one succeeds
       const shuffledKeys = [...keys].sort(() => Math.random() - 0.5);
-      const modelsToTry = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
+      const modelsToTry = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro"];
 
       let isRateLimited = false;
 
@@ -158,8 +152,8 @@ ${userMessage}
                 contents: contentsPart,
                 config: {
                   systemInstruction: systemInstruction,
-                  tools: [{ googleSearch: {} }],
-                  ...(modelName === "gemini-4-hydrogen" ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+                  temperature: 0.7,
+                  tools: [{ googleSearch: {} }]
                 },
               });
             } catch (searchErr) {
@@ -169,7 +163,7 @@ ${userMessage}
                 contents: contentsPart,
                 config: {
                   systemInstruction: systemInstruction,
-                  ...(modelName === "gemini-4-hydrogen" ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+                  temperature: 0.7,
                 },
               });
             }
@@ -180,6 +174,7 @@ ${userMessage}
               return res.json({ reply: replyText });
             }
           } catch (error: any) {
+            console.error(`Error with key index ${i} using model ${modelName}:`, error.message);
             lastError = error;
             if (error?.message?.includes('429') || error?.message?.includes('Quota exceeded') || error?.status === 'RESOURCE_EXHAUSTED') {
                 isRateLimited = true;
@@ -225,7 +220,7 @@ ${userMessage}
       }
 
       const shuffledKeys = [...keys].sort(() => Math.random() - 0.5);
-      const modelsToTry = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
+      const modelsToTry = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro"];
 
       let isRateLimited = false;
 
@@ -246,8 +241,8 @@ ${userMessage}
                 contents: textContent,
                 config: {
                   systemInstruction: systemInstruction,
-                  tools: [{ googleSearch: {} }],
-                  ...(modelName === "gemini-4-hydrogen" ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+                  temperature: 0.7,
+                  tools: [{ googleSearch: {} }]
                 },
               });
             } catch (searchErr) {
@@ -256,7 +251,7 @@ ${userMessage}
                 contents: textContent,
                 config: {
                   systemInstruction: systemInstruction,
-                  ...(modelName === "gemini-4-hydrogen" ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+                  temperature: 0.7,
                 },
               });
             }
@@ -267,6 +262,7 @@ ${userMessage}
               return res.json({ reply: replyText });
             }
           } catch (error: any) {
+            console.error(`Error with key index ${i} using model ${modelName} in expert-chat:`, error.message);
             lastError = error;
             if (error?.message?.includes('429') || error?.message?.includes('Quota exceeded') || error?.status === 'RESOURCE_EXHAUSTED') {
               isRateLimited = true;
@@ -285,260 +281,140 @@ ${userMessage}
     }
   });
 
-  // API Route for Market Analysis (Grounded in Real External Platforms + Growing Platform Posts)
+  // API Route for Market Analysis
   app.post("/api/gemini/market-analysis", async (req, res) => {
     try {
       const keys = getGeminiKeys();
       let lastError = null;
-      const { adDetails, marketData, focusBrand, searchQuery, totalPlatformAds } = req.body;
+      const { adDetails, marketData, platformStats } = req.body || {};
 
-      const marketItems = Array.isArray(marketData) ? marketData : [];
-      const activeItems = marketItems.filter((m: any) => m?.status !== 'sold');
-      const numericPrices = activeItems
-        .map((m: any) => Number(m?.price))
-        .filter((p: number) => !isNaN(p) && p > 50000);
+      const systemInstruction = `أنت كبير الخبراء الاقتصاديين المتخصصين في سوق السيارات بالجزائر (Market Auto DZ).
+مهم جداً: اكتب كل التحليلات والتوقعات **بكلمات بسيطة وسهلة الفهم جداً حتى لعامة الناس والمواطن البسيط** بدون عبارات مالية معقدة، مع توضيح الأرقام بالدينار وملايين السنتيم.
+تعتمد في تحليلك على:
+- أخبار السوق المتداولة في وسائل التواصل الاجتماعي (مجموعات فيسبوك لبيع السيارات، مقاطع أسواق السيارات على تيك توك ويوتيوب، وآراء المشترين والسماسرة اليوم).
+- المعطيات الحقيقية للمنشورات الموجودة في منصة Market Auto DZ (كلما كبرت المنصة نعتمد على أسعارها الحقيقية بشكل أكبر).
+- الأسواق الأسبوعية الحية (تيجلابين السبت، عين أرنات سطيف الثلاثاء، شلغوم العيد الأربعاء، باتنة الخميس) ومستجدات الوكلاء والاستيراد والمصانع (فيات وهران، شيري، جيلي).
 
-      const sortedPrices = [...numericPrices].sort((a, b) => a - b);
-      const computedAvg = sortedPrices.length > 0
-        ? Math.round(sortedPrices.reduce((a, b) => a + b, 0) / sortedPrices.length)
-        : 0;
-      const computedMedian = sortedPrices.length > 0
-        ? sortedPrices[Math.floor(sortedPrices.length / 2)]
-        : 0;
-      const computedMin = sortedPrices.length > 0 ? sortedPrices[0] : 0;
-      const computedMax = sortedPrices.length > 0 ? sortedPrices[sortedPrices.length - 1] : 0;
+يجب أن ترد بصيغة JSON فقط وفقاً للهيكل التالي:
+{
+  "simpleSummary": "خلاصة السوق اليوم في 3 أسطر بكلمات بسيطة وواضحة يفهمها كل مواطن.",
+  "trendData": [
+    {"name": "قبل 6 أشهر", "price": 2150000},
+    {"name": "قبل 3 أشهر", "price": 2080000},
+    {"name": "الشهر الماضي", "price": 2030000},
+    {"name": "هذا الشهر", "price": 2000000}
+  ],
+  "marketPinpoints": [
+    {
+      "title": "عنوان النقطة الدقيقة",
+      "source": "سوشيال ميديا (فيسبوك وتيك توك)" | "الأسواق الأسبوعية" | "بيانات المنصة الحية" | "الوكلاء والمصانع",
+      "signal": "positive" | "neutral" | "warning",
+      "detail": "شرح واضح وبسيط يفهمه المواطن العادي حول سبب حركة الأسعار اليوم."
+    }
+  ],
+  "dailyVolatilityData": [
+    {"day": "السبت (تيجلابين)", "date": "سوق بومرداس", "priceIndex": 2020000, "fluctuation": "+0.8%", "marketActivity": "Peak", "notes": "حركة قوية وعروض كثيرة لسيارات المازوت النظيفة"},
+    {"day": "الأحد", "date": "تداول رقمي", "priceIndex": 2015000, "fluctuation": "-0.2%", "marketActivity": "Medium", "notes": "استقرار في البيع المباشر بين المواطنين"},
+    {"day": "الإثنين", "date": "عبر الولايات", "priceIndex": 2010000, "fluctuation": "-0.3%", "marketActivity": "Medium", "notes": "تفاوض هادئ على الأسعار في الإعلانات"},
+    {"day": "الثلاثاء (سطيف)", "date": "عين أرنات", "priceIndex": 1985000, "fluctuation": "-1.2%", "marketActivity": "Peak", "notes": "الأسعار في سطيف فيها مرونة مليحة في المفاوضة"},
+    {"day": "الأربعاء (ميلة)", "date": "شلغوم العيد", "priceIndex": 1990000, "fluctuation": "+0.3%", "marketActivity": "High", "notes": "طلب على السيارات الاقتصادية والنفعية"},
+    {"day": "الخميس (باتنة)", "date": "الأوراس", "priceIndex": 1980000, "fluctuation": "-0.5%", "marketActivity": "High", "notes": "فرص مليحة للشراء المباشر"},
+    {"day": "الجمعة", "date": "هدوء", "priceIndex": 1980000, "fluctuation": "0.0%", "marketActivity": "Low", "notes": "فترة راحة وتثبيت قبل أسواق السبت"}
+  ],
+  "forecasts": {
+    "nextWeek": {
+      "trend": "Stable",
+      "expectedChangePercent": "-0.5% إلى -1.5%",
+      "expectedPrice": 1980000,
+      "summary": "كلام بسيط وواضح عن توقعات الأسبوع القادم.",
+      "keyDrivers": ["حركة أسواق السبت والثلاثاء", "رغبة البائعين في البيع مع التفاوض"]
+    },
+    "nextMonth": {
+      "trend": "Falling",
+      "expectedChangePercent": "-2.0% إلى -4.0%",
+      "expectedPrice": 1940000,
+      "summary": "كلام بسيط وواضح عن توقعات الشهر القادم.",
+      "keyDrivers": ["توزيع سيارات جديدة من الوكلاء", "هدوء الطلب على الأسعار الغالية"]
+    },
+    "upcomingMonths": {
+      "timeframe": "خلال 3 إلى 6 أشهر القادمة",
+      "trend": "Falling",
+      "expectedChangePercent": "-5.0% إلى -8.0%",
+      "expectedPrice": 1880000,
+      "summary": "كلام بسيط عن المسار خلال الأشهر القادمة.",
+      "keyDrivers": ["زيادة إنتاج مصنع وهران", "دخول خيارات جديدة للسوق"]
+    }
+  },
+  "forecastTrajectoryData": [
+    {"name": "قبل 3 أشهر", "price": 2080000, "type": "past"},
+    {"name": "الشهر الماضي", "price": 2030000, "type": "past"},
+    {"name": "اليوم", "price": 2000000, "type": "current"},
+    {"name": "الأسبوع القادم", "price": 1980000, "type": "forecast", "minExpected": 1960000, "maxExpected": 2000000},
+    {"name": "الشهر القادم", "price": 1940000, "type": "forecast", "minExpected": 1900000, "maxExpected": 1970000},
+    {"name": "بعد 3 أشهر", "price": 1880000, "type": "forecast", "minExpected": 1830000, "maxExpected": 1920000},
+    {"name": "بعد 6 أشهر", "price": 1820000, "type": "forecast", "minExpected": 1750000, "maxExpected": 1880000}
+  ],
+  "marketNewsRadar": {
+    "importAndLaws": {"title": "أخبار الاستيراد والوكلاء", "status": "مستمر", "impact": "يخفف الضغط على المستعمل", "details": "شرح بسيط واضح"},
+    "factoriesAndLocalAssembly": {"title": "المصانع المحلية", "status": "إنتاج متواصل", "impact": "يوفر سيارات جديدة بسعر مضبوط", "details": "شرح بسيط واضح"},
+    "socialMediaSentiment": {"title": "ماذا يقول الناس في فيسبوك وتيك توك", "sentiment": "حذر وتفاوض", "buzzTopic": "موضوع الساعة عند الناس", "buyerAttitude": "كيف يتصرف الشاري اليوم"},
+    "weeklyMarketsInsights": {"title": "ملخص الأسواق الأسبوعية", "highlights": "ملخص بسيط لتيجلابين وسطيف وباتنة"}
+  },
+  "marketStatus": "Rising" | "Stable" | "Falling",
+  "fairPrice": 2000000,
+  "fairPriceMin": 1850000,
+  "fairPriceMax": 2150000,
+  "nationalAvgPrice": 1980000,
+  "fairPriceDefinition": "السعر العادل هو السعر المعقول الذي يناسب حالة السيارة الحقيقية بدون مبالغة.",
+  "supplyDemand": "High" | "Medium" | "Low",
+  "avgSellingTime": "12",
+  "similarListings": 15,
+  "regionalComparison": [
+    {"region": "الجزائر العاصمة", "price": 2050000, "diffText": "+2.5% طلب ثابت"},
+    {"region": "سطيف (سوق عين أرنات)", "price": 1940000, "diffText": "-3.0% مناسب للتفاوض"},
+    {"region": "وهران", "price": 2000000, "diffText": "السعر المتوسط"},
+    {"region": "قسنطينة", "price": 1970000, "diffText": "-1.5% حركة نشطة"},
+    {"region": "باتنة", "price": 1930000, "diffText": "-3.5% أنسب للشراء"}
+  ],
+  "recommendation": "Negotiate" | "Buy Now" | "Wait" | "Avoid",
+  "bestTimeToBuy": "نصيحة بسيطة وواضحة للشاري والبايع.",
+  "explanation": "توضيح إجمالي بلغة سهلة يفهمها المواطن البسيط.",
+  "citizenAdvice": {
+    "verdict": "اشترِ الآن" | "تفاوض بقوة" | "انتظر ولا تتسرع" | "تجنب هذا السعر",
+    "decisionTone": "buy" | "negotiate" | "wait" | "avoid",
+    "headline": "جملة صريحة ومباشرة للمواطن البسيط هل يشتري الآن أم ينتظر",
+    "simpleExplanation": "شرح واضح بلغة يومية يفهمها المواطن العادي يبين سبب نصيحة الشراء أو الانتظار.",
+    "targetOfferDzd": 1880000,
+    "actionTips": [
+      "افحص المحرك والعلبة بالسكانير قبل الاتفاق",
+      "تأكد من الوثائق والصباغة الأصلية ولا تدفع سعر سيارة نظيفة لسيارة معاودة",
+      "فاوض بهدوء في حدود 10 إلى 15 مليون تحت السعر المطلوب"
+    ]
+  },
+  "priceFactors": [
+    {"factor": "سنة التصنيع والكيلومتراج", "impact": "المحدد الأساسي", "value": "السيارة الأقل مشياً سعرها أعلى"},
+    {"factor": "نظافة الطلاء (بدون معاودة)", "impact": "فارق 5 إلى 20 مليون", "value": "الصباغة الأصلية مطلوبة جداً"}
+  ]
+}
+جميع المبالغ بالدينار الجزائري (دج) كاملة (مثال: 200 مليون = 2000000 دج).`;
 
-      // Compute real per-wilaya averages from platform posts
-      const wilayaBuckets: Record<string, number[]> = {};
-      activeItems.forEach((m: any) => {
-        const p = Number(m?.price);
-        if (m?.wilaya && !isNaN(p) && p > 50000) {
-          if (!wilayaBuckets[m.wilaya]) wilayaBuckets[m.wilaya] = [];
-          wilayaBuckets[m.wilaya].push(p);
-        }
-      });
-      const wilayaStats = Object.entries(wilayaBuckets)
-        .map(([wilaya, prices]) => ({
-          wilaya,
-          count: prices.length,
-          avgPrice: Math.round(prices.reduce((a, b) => a + b, 0) / prices.length),
-        }))
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 6);
+      let textContent = `إحصائيات المنصة الحية الحالية (${platformStats?.totalAds || 0} إعلان حقيقي):
+${JSON.stringify(platformStats || {})}
 
-      // Dynamic weight: grows as more listings are posted on the platform
-      const matchingCount = activeItems.length;
-      const platformWeightPercent = matchingCount === 0
-        ? 0
-        : Math.min(85, Math.max(15, Math.round((matchingCount / 25) * 85)));
-
-      const subjectLabel = adDetails?.title
-        ? `${adDetails.brand || ''} ${adDetails.model || ''} ${adDetails.year || ''} (${adDetails.title})`.trim()
-        : [focusBrand, searchQuery].filter(Boolean).join(' ').trim() || 'سوق السيارات المستعملة في الجزائر (رينو، هيونداي، فولكسفاغن، داسيا، بيجو)';
-
-      const systemInstruction = `أنت محلل اقتصادي جزائري دقيق ومتخصص في سوق السيارات بالجزائر (Market Auto DZ).
-مهمتك تقديم تحليل سوقي دقيق ومفهوم جداً للشخص العادي (بالعربية الواضحة والدارجة الجزائرية المهذبة) يجمع بين:
-- المعطيات الواقعية الحقيقية من المنصات والأسواق الجزائرية (Ouedkniss واد كنيس، Facebook Marketplace DZ، أسواق تيجلابين وعين أرنات سطيف)
-- والمعطيات الفعلية المسجلة في منشورات هذه المنصة (وزن بيانات المنصة الحالية: ${platformWeightPercent}% بناءً على ${matchingCount} منشور نشط).
-
-يجب أن يشمل التحليل:
-1. السوق اليومي (dailyMarket): 6 فترات من اليوم (من الصباح حتى الليل) توضح حركة السعر والطلب خلال اليوم الواحد.
-2. السوق الأسبوعي (weeklyMarket): 7 أيام الأسبوع (السبت إلى الجمعة، مع الإشارة لأسواق الجمعة والسبت مثل تيجلابين وعين أرنات سطيف) بمقارنة سعر العرض مقابل السعر العادل الفعلي ومستوى النشاط.
-3. التطور الشهري وتوقعات الأشهر القادمة (monthlyForecast): 10 نقاط زمنية متصلة (4 أشهر ماضية + هذا الشهر + 5 أشهر قادمة) توضح:
-   - actualPrice: السعر المسجل للأشهر الماضية والحالية (يُترك غير محدد للأشهر المستقبلية، ويُملأ في الشهر الحالي).
-   - forecastPrice: السعر المتوقع (يبدأ من هذا الشهر لربط المنحنى ويمتد لـ 5 أشهر قادمة).
-   - optimisticPrice: السعر في حالة نزول/فرصة شراء (للمستقبل والشهر الحالي).
-   - pessimisticPrice: السعر في حالة ارتفاع/طلب قوي (للمستقبل والشهر الحالي).
-   - trendColor: "green" (فرصة/انخفاض أو استقرار جيد) | "amber" (استقرار حذر) | "red" (ارتفاع متوقع).
-   - simpleReason: سبب مبسط من جملة واحدة يفهمه المواطن العادي.
-4. شرح مبسط جداً للمواطن العادي (simpleCitizenGuide) بدون مصطلحات معقدة، مع توضيح الأسعار بالدينار الجزائري والمليون سنتيم (1,500,000 دج = 150 مليون سنتيم).`;
-
-      const targetDesc = adDetails?.title
-        ? `معلومات الإعلان الحالي:
-العنوان: ${adDetails.title}
-الماركة والموديل: ${adDetails.brand || ''} ${adDetails.model || ''}
+` + (adDetails?.title ? `معلومات الإعلان المراد تحليله:
+العنوان: ${adDetails.title || 'غير متوفر'}
 السعر المطلوب: ${adDetails.price ? adDetails.price + ' دج' : 'غير متوفر'}
 الولاية: ${adDetails.wilaya || 'غير متوفر'}
+الماركة والموديل: ${adDetails.brand || 'غير متوفر'}
 سنة الصنع: ${adDetails.year || 'غير متوفر'}
-المسافة: ${adDetails.mileage ? adDetails.mileage + ' كم' : 'غير متوفر'}
-المحرك والطاقة: ${adDetails.engine || ''} ${adDetails.fuelType || ''}`
-        : `الموضوع المطلوب تحليله في السوق الجزائري: ${subjectLabel}`;
+الكيلومتراج: ${adDetails.mileage ? adDetails.mileage + ' كم' : 'غير متوفر'}
 
-      const statsSummary = numericPrices.length > 0
-        ? `إحصائيات حقيقية من إعلانات المنصة (${numericPrices.length} منشور مطابق): المتوسط ${computedAvg} دج، الوسيط ${computedMedian} دج، الأدنى ${computedMin} دج، الأعلى ${computedMax} دج. إحصائيات الولايات من المنصة: ${JSON.stringify(wilayaStats)}`
-        : `لا توجد إعلانات مطابقة كافية بعد في المنصة (0 منشور مطابق لهذا التحديد)، اعتمد على الأسعار الحقيقية في المنصات والأسواق الجزائرية الآن.`;
-
-      const responseSchema = {
-        type: Type.OBJECT,
-        properties: {
-          trendData: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                name: { type: Type.STRING },
-                price: { type: Type.NUMBER },
-              },
-              required: ["name", "price"],
-            },
-          },
-          dailyMarket: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                label: { type: Type.STRING },
-                avgPrice: { type: Type.NUMBER },
-                fairPrice: { type: Type.NUMBER },
-                demandScore: { type: Type.NUMBER },
-                note: { type: Type.STRING },
-              },
-              required: ["label", "avgPrice", "fairPrice", "demandScore", "note"],
-            },
-          },
-          dailySummary: { type: Type.STRING },
-          weeklyMarket: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                label: { type: Type.STRING },
-                marketPrice: { type: Type.NUMBER },
-                fairPrice: { type: Type.NUMBER },
-                activityScore: { type: Type.NUMBER },
-                note: { type: Type.STRING },
-              },
-              required: ["label", "marketPrice", "fairPrice", "activityScore", "note"],
-            },
-          },
-          weeklySummary: { type: Type.STRING },
-          monthlyForecast: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                label: { type: Type.STRING },
-                actualPrice: { type: Type.NUMBER },
-                forecastPrice: { type: Type.NUMBER },
-                optimisticPrice: { type: Type.NUMBER },
-                pessimisticPrice: { type: Type.NUMBER },
-                isForecast: { type: Type.BOOLEAN },
-                trendColor: { type: Type.STRING },
-                simpleReason: { type: Type.STRING },
-              },
-              required: ["label", "isForecast", "trendColor", "simpleReason"],
-            },
-          },
-          monthlySummary: { type: Type.STRING },
-          simpleCitizenGuide: {
-            type: Type.OBJECT,
-            properties: {
-              verdictTitle: { type: Type.STRING },
-              simpleMeaning: { type: Type.STRING },
-              buyerAdvice: { type: Type.STRING },
-              sellerAdvice: { type: Type.STRING },
-              expectedChangeText: { type: Type.STRING },
-            },
-            required: ["verdictTitle", "simpleMeaning", "buyerAdvice", "sellerAdvice", "expectedChangeText"],
-          },
-          marketStatus: { type: Type.STRING },
-          fairPrice: { type: Type.NUMBER },
-          fairPriceMin: { type: Type.NUMBER },
-          fairPriceMax: { type: Type.NUMBER },
-          nationalAvgPrice: { type: Type.NUMBER },
-          fairPriceDefinition: { type: Type.STRING },
-          supplyDemand: { type: Type.STRING },
-          avgSellingTime: { type: Type.STRING },
-          similarListings: { type: Type.NUMBER },
-          regionalComparison: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                region: { type: Type.STRING },
-                price: { type: Type.NUMBER },
-                diffText: { type: Type.STRING },
-              },
-              required: ["region", "price", "diffText"],
-            },
-          },
-          recommendation: { type: Type.STRING },
-          bestTimeToBuy: { type: Type.STRING },
-          explanation: { type: Type.STRING },
-          priceFactors: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                factor: { type: Type.STRING },
-                impact: { type: Type.STRING },
-                value: { type: Type.STRING },
-              },
-              required: ["factor", "impact", "value"],
-            },
-          },
-        },
-        required: [
-          "dailyMarket", "dailySummary", "weeklyMarket", "weeklySummary",
-          "monthlyForecast", "monthlySummary", "simpleCitizenGuide",
-          "marketStatus", "fairPrice", "fairPriceMin", "fairPriceMax",
-          "nationalAvgPrice", "fairPriceDefinition", "supplyDemand",
-          "avgSellingTime", "similarListings", "regionalComparison",
-          "recommendation", "bestTimeToBuy", "explanation", "priceFactors"
-        ],
-      };
+بيانات السوق المتاحة على المنصة:
+${JSON.stringify((marketData || []).slice(0, 20))}` : `طلب تحليل عام وشامل لسوق السيارات في الجزائر بناء على أخبار وسائل التواصل الاجتماعي وبيانات المنصة الحية:
+${JSON.stringify((marketData || []).slice(0, 20))}`);
 
       const shuffledKeys = [...keys].sort(() => Math.random() - 0.5);
-      const modelsToTry = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
-
-      // Step 1: Real Google Search grounding with 30-min cache + 429 cooldown circuit breaker
-      const cacheKey = subjectLabel.toLowerCase();
-      const cachedGrounding = groundingCache.get(cacheKey);
-      let groundedBrief = cachedGrounding && cachedGrounding.expiresAt > Date.now() ? cachedGrounding.brief : '';
-      let sources: { title: string; uri: string }[] = cachedGrounding && cachedGrounding.expiresAt > Date.now() ? cachedGrounding.sources : [];
-
-      if (!groundedBrief && Date.now() > groundingCooldownUntil) {
-        try {
-          const groundAi = new GoogleGenAI({
-            apiKey: shuffledKeys[0],
-            httpOptions: {
-              headers: {
-                'User-Agent': 'aistudio-build',
-              }
-            }
-          });
-          const searchRes = await groundAi.models.generateContent({
-            model: "gemini-3.1-flash-lite",
-            contents: `ابحث في مواقع السيارات الجزائرية الحقيقية (Ouedkniss واد كنيس، Autobip، أسعار سوق السيارات في الجزائر 2025-2026) عن متوسط الأسعار الفعلية المعروضة حالياً لـ: ${subjectLabel}. أعطِ ملخصاً مختصراً بالأرقام بالدينار الجزائري والمليون سنتيم.`,
-            config: {
-              tools: [{ googleSearch: {} }],
-            },
-          });
-          groundedBrief = (searchRes.text || '').trim();
-          const chunks = searchRes.candidates?.[0]?.groundingMetadata?.groundingChunks;
-          if (Array.isArray(chunks)) {
-            const seenUris = new Set<string>();
-            sources = chunks
-              .map((c: any) => c?.web)
-              .filter((w: any) => w?.uri && w?.title && !seenUris.has(w.uri) && seenUris.add(w.uri))
-              .slice(0, 5)
-              .map((w: any) => ({ title: String(w.title), uri: String(w.uri) }));
-          }
-          if (groundedBrief || sources.length > 0) {
-            groundingCache.set(cacheKey, {
-              brief: groundedBrief,
-              sources,
-              expiresAt: Date.now() + 30 * 60 * 1000,
-            });
-          }
-        } catch (groundErr: any) {
-          // Put Search Grounding on 5-minute cooldown if quota/rate limit is hit, and proceed seamlessly
-          const errStr = String(groundErr?.message || groundErr?.status || '');
-          if (errStr.includes('429') || errStr.includes('RESOURCE_EXHAUSTED') || errStr.includes('Quota')) {
-            groundingCooldownUntil = Date.now() + 5 * 60 * 1000;
-          }
-        }
-      }
+      const modelsToTry = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash-8b"];
 
       let isRateLimited = false;
       for (let i = 0; i < shuffledKeys.length; i++) {
@@ -553,42 +429,60 @@ ${userMessage}
               }
             });
 
-            // Step 2: Combine real external grounded brief + real platform posts into structured JSON
-            const textContent = `${targetDesc}
-${statsSummary}
-${groundedBrief ? `نتائج البحث الحقيقي من المنصات الجزائرية الآن:\n${groundedBrief}\n` : ''}
-عينة من المنشورات الفعلية على المنصة:
-${JSON.stringify(activeItems.slice(0, 15).map((m: any) => ({ title: m.title, brand: m.brand, model: m.model, year: m.year, price: m.price, wilaya: m.wilaya, mileage: m.mileage })))}`;
+            let response;
+            try {
+              response = await ai.models.generateContent({
+                model: modelName,
+                contents: textContent,
+                config: {
+                  systemInstruction: systemInstruction,
+                  temperature: 0.4,
+                  tools: [{ googleSearch: {} }]
+                },
+              });
+            } catch (searchErr) {
+              response = await ai.models.generateContent({
+                model: modelName,
+                contents: textContent,
+                config: {
+                  systemInstruction: systemInstruction,
+                  temperature: 0.4,
+                },
+              });
+            }
 
-            const response = await ai.models.generateContent({
-              model: modelName,
-              contents: textContent,
-              config: {
-                systemInstruction,
-                responseMimeType: "application/json",
-                responseSchema,
-                ...(modelName === "gemini-4-hydrogen" ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
-              },
-            });
+            let responseText = response.text || response.candidates?.[0]?.content?.parts?.map((p: any) => p.text).join('') || '';
+            if (!responseText) {
+              const fallbackRes = await ai.models.generateContent({
+                model: modelName,
+                contents: textContent,
+                config: {
+                  systemInstruction: systemInstruction,
+                  temperature: 0.4,
+                },
+              });
+              responseText = fallbackRes.text || fallbackRes.candidates?.[0]?.content?.parts?.map((p: any) => p.text).join('') || '';
+            }
 
-            const responseText = (response.text || "").trim();
             if (!responseText) throw new Error("Empty response");
-            const parsed = JSON.parse(responseText);
+            const jsonMatch = responseText.match(/\{[\s\S]*\}/);
+            if (jsonMatch) {
+              responseText = jsonMatch[0];
+            } else {
+              responseText = responseText.replace(/\`\`\`(json)?/g, '').trim();
+            }
+            
+            if (!responseText) throw new Error("Empty response");
+            
+            try {
+              const parsed = JSON.parse(responseText);
+              return res.json(parsed);
+            } catch (e) {
+              throw new Error("Invalid JSON: " + responseText.substring(0, 100));
+            }
 
-            return res.json({
-              ...parsed,
-              sources,
-              platformTelemetry: {
-                totalPlatformAds: Number(totalPlatformAds) || marketItems.length,
-                matchingPlatformAds: matchingCount,
-                platformAvgPrice: computedAvg,
-                platformMinPrice: computedMin,
-                platformMaxPrice: computedMax,
-                platformWeightPercent,
-                externalWeightPercent: 100 - platformWeightPercent,
-              },
-            });
           } catch (error: any) {
+            console.error(`Error with key index ${i} using model ${modelName} in market-analysis:`, error.message);
             lastError = error;
             if (error?.message?.includes('429') || error?.message?.includes('Quota exceeded') || error?.status === 'RESOURCE_EXHAUSTED') {
                 isRateLimited = true;
@@ -608,680 +502,184 @@ ${JSON.stringify(activeItems.slice(0, 15).map((m: any) => ({ title: m.title, bra
     }
   });
 
-  // API Route for Smart AI Search & Filter Assistant
+  // API Route for Smart AI Search & Filtering
   app.post("/api/gemini/smart-search", async (req, res) => {
     try {
       const keys = getGeminiKeys();
-      let lastError = null;
-      const { userQuery, ads } = req.body;
-
-      if (!userQuery || typeof userQuery !== 'string') {
-        return res.status(400).json({ error: "يرجى كتابة طلب البحث أولاً." });
+      const { query = "", adsSummary = [] } = req.body || {};
+      if (!query || typeof query !== "string" || !query.trim()) {
+        return res.status(400).json({ error: "يرجى كتابة ما تبحث عنه." });
       }
 
-      const compactAds = (Array.isArray(ads) ? ads : []).slice(0, 60).map((a: any) => ({
-        id: a.id,
-        title: a.title,
-        brand: a.brand,
-        model: a.model,
-        year: a.year,
-        price: a.price,
-        mileage: a.mileage || 0,
-        engine: a.engine || '',
-        gearbox: a.gearbox || '',
-        fuelType: a.fuelType || '',
-        wilaya: a.wilaya || '',
-        condition: a.condition || '',
-        engineRating: a.engineRating || 10,
-        bodyRating: a.bodyRating || 10,
-        oilConsumption: a.oilConsumption || 'none',
-        overheats: Boolean(a.overheats),
-        repairsCount: Array.isArray(a.repairs) ? a.repairs.length : 0,
-        status: a.status || 'active',
-        isNegotiable: Boolean(a.isNegotiable),
-      }));
+      const systemInstruction = `أنت المساعد الذكي للبحث والفلترة الدقيقة في سوق السيارات الجزائري (Market Auto DZ).
+مهمتك:
+1) تحليل طلب المستخدم (بالعربية أو الدارجة الجزائرية أو الفرنسية) بدقة واستخراج فلاتر البحث:
+   - brand (الماركة بالإنجليزية مثل Renault, Volkswagen, Hyundai, Peugeot, Dacia, Toyota, Kia, Seat, Fiat, Chery, Geely, Skoda, Citroen)
+   - model (الموديل مثل Clio 4, Symbol, Golf 7, Accent, Stepway, 208, Picanto)
+   - wilaya (الولاية بالعربية مثل الجزائر، سطيف، وهران، باتنة، قسنطينة...)
+   - originCountry (بلد التصنيع من القائمة: فرنسا، ألمانيا، كوريا الجنوبية، اليابان، الصين، إيطاليا، رومانيا، إسبانيا، التشيك، أمريكا، أخرى)
+   - fuelType (واحد من: بنزين، ديزل، غاز، كهرباء)
+   - engine (مثل 1.2، 1.4، 1.5، 1.6، 1.9، 2.0، HDI، DCI، TDI)
+   - gearbox (واحد من: يدوي (Manuelle)، أوتوماتيكي (Automatique))
+   - minYear / maxYear (أرقام مثل 2015)
+   - minPrice / maxPrice (بالدينار الجزائري! تذكر: 1 مليون سنتيم = 10,000 دج)
+   - minMileage / maxMileage (بالكيلومتر)
+   - keywords (كلمات مفتاحية إضافية أو اتركها فارغة)
+2) اختيار أفضل خيار (bestAdId) من الإعلانات المتوفرة adsSummary مع شرح سبب الاختيار بكلمات بسيطة ومفهومة لعامة الناس في bestMatchReason.
 
-      const systemInstruction = `أنت المساعد الذكي للبحث وفلترة السيارات في منصة Market Auto DZ الجزائرية.
-مهمتك قراءة طلب المستخدم بالدارجة الجزائرية أو العربية أو الفرنسية وفهم ما يبحث عنه بدقة:
-1. استخراج الفلاتر تلقائياً (extractedFilters):
-   - انتبه للأسعار في الجزائر: "150 مليون" = 1500000 دج (1 مليون سنتيم = 10000 دج).
-   - إذا ذكر المستخدم "قل من 180 مليون" -> maxPrice = 1800000.
-   - إذا ذكر "بين 120 و 160 مليون" -> minPrice = 1200000، maxPrice = 1600000.
-   - إذا ذكر ولاية (مثلاً سطيف، الجزائر، وهران، باتنة، قسنطينة...) -> ضعها في wilaya مطابقة للأسماء الرسمية العربية.
-   - إذا ذكر محركاً (مثل 1.5 dCi -> "1.5" أو "DCI"، 1.6 HDi -> "1.6" أو "HDI") -> ضعه في engine، وإذا ذكر بنزين/ديزل/غاز/كهرباء -> ضعه في fuelType.
-   - إذا ذكر المسافة المقطوعة (مثلاً "ماشية قل من 200 ألف") -> maxMileage = 200000.
-   - إذا ذكر الماركة (Renault, Hyundai, Volkswagen, Peugeot, Dacia, Toyota, Kia...) -> ضعها بالإنجليزية في brand.
-2. فحص قائمة الإعلانات الحقيقية المتوفرة (ads) واختيار أفضل الخيارات المتاحة وترتيبها من الأفضل للأقل (أقصى حد 4 خيارات) في bestMatches:
-   - تجنب ترشيح الإعلانات المباعة (status === 'sold') كأولوية.
-   - أعطِ كل إعلان درجة توافق (matchScore من 0 إلى 100)، وسبب واضح ومقنع بالدارجة الجزائرية (reason) يوضح لماذا هذا الإعلان هو أفضل خيار حسب السعر والمكان والمحرك والمسافة والحالة، مع نقاط القوة (pros) وأي تنبيهات (warnings مثل نقص الزيت أو السخونة أو الكيلومتراج).
-   - يجب أن يكون adId مطابقاً تماماً لـ id موجود في القائمة المرسلة!
-   - إذا لم يوجد تطابق 100%، اقترح أقرب البدائل الواقعية واشرح للمستخدم لماذا.
-3. اكتب ملخصاً ودياً (assistantSummary) بالدارجة/العربية يوجّه المشتري نحو الخيار الأفضل.`;
+أجب بصيغة JSON فقط:
+{
+  "extractedFilters": {
+    "brand": "",
+    "model": "",
+    "wilaya": "",
+    "originCountry": "",
+    "fuelType": "",
+    "engine": "",
+    "gearbox": "",
+    "minYear": null,
+    "maxYear": null,
+    "minPrice": null,
+    "maxPrice": null,
+    "minMileage": null,
+    "maxMileage": null,
+    "keywords": ""
+  },
+  "bestAdId": "",
+  "bestMatchScore": 92,
+  "bestMatchReason": "شرح مختصر ومفهوم لعامة الناس لماذا هذا الإعلان هو أفضل خيار متاح.",
+  "summary": "ملخص واضح للفلاتر المستخرجة",
+  "topAdIds": []
+}`;
 
-      const responseSchema = {
-        type: Type.OBJECT,
-        properties: {
-          extractedFilters: {
-            type: Type.OBJECT,
-            properties: {
-              brand: { type: Type.STRING },
-              wilaya: { type: Type.STRING },
-              fuelType: { type: Type.STRING },
-              engine: { type: Type.STRING },
-              minPrice: { type: Type.NUMBER },
-              maxPrice: { type: Type.NUMBER },
-              maxMileage: { type: Type.NUMBER },
-              minYear: { type: Type.NUMBER },
-              maxYear: { type: Type.NUMBER },
-              searchText: { type: Type.STRING },
-            },
-          },
-          bestMatches: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                adId: { type: Type.STRING },
-                matchScore: { type: Type.NUMBER },
-                badgeLabel: { type: Type.STRING },
-                reason: { type: Type.STRING },
-                pros: { type: Type.ARRAY, items: { type: Type.STRING } },
-                warnings: { type: Type.ARRAY, items: { type: Type.STRING } },
-              },
-              required: ["adId", "matchScore", "badgeLabel", "reason", "pros", "warnings"],
-            },
-          },
-          assistantSummary: { type: Type.STRING },
-          suggestedRefinements: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-          },
-        },
-        required: ["extractedFilters", "bestMatches", "assistantSummary", "suggestedRefinements"],
-      };
-
-      const textContent = `طلب المستخدم:\n"${userQuery}"\n\nقائمة الإعلانات المتوفرة في المنصة (${compactAds.length} إعلان):\n${JSON.stringify(compactAds)}`;
-
+      const prompt = `طلب المستخدم:\n"${query.trim()}"\n\nالإعلانات المتوفرة (${Array.isArray(adsSummary) ? adsSummary.length : 0}):\n${JSON.stringify(Array.isArray(adsSummary) ? adsSummary.slice(0, 45) : [])}`;
       const shuffledKeys = [...keys].sort(() => Math.random() - 0.5);
-      const modelsToTry = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
-      let isRateLimited = false;
+      const modelsToTry = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash-8b"];
 
-      for (let i = 0; i < shuffledKeys.length; i++) {
+      for (let i = 0; i < Math.min(shuffledKeys.length, 3); i++) {
         for (const modelName of modelsToTry) {
           try {
             const ai = new GoogleGenAI({
               apiKey: shuffledKeys[i],
-              httpOptions: {
-                headers: {
-                  'User-Agent': 'aistudio-build',
-                }
-              }
+              httpOptions: { headers: { "User-Agent": "aistudio-build" } },
             });
-
             const response = await ai.models.generateContent({
               model: modelName,
-              contents: textContent,
+              contents: prompt,
               config: {
                 systemInstruction,
+                temperature: 0.2,
                 responseMimeType: "application/json",
-                responseSchema,
-                ...(modelName === "gemini-4-hydrogen" ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
               },
             });
-
-            const text = (response.text || "").trim();
-            if (!text) throw new Error("Empty response");
-            return res.json(JSON.parse(text));
-          } catch (error: any) {
-            lastError = error;
-            if (error?.message?.includes('429') || error?.message?.includes('Quota exceeded') || error?.status === 'RESOURCE_EXHAUSTED') {
-              isRateLimited = true;
-            }
+            let responseText = response.text || "";
+            const jsonMatch = responseText.match(/\{[\s\S]*\}/);
+            if (jsonMatch) responseText = jsonMatch[0];
+            return res.json(JSON.parse(responseText));
+          } catch (err: any) {
+            console.error(`smart-search error key ${i} model ${modelName}:`, err?.message);
           }
         }
       }
 
-      if (isRateLimited) {
-        return res.status(429).json({ error: "عذراً، تم تجاوز الحد المسموح به للطلبات المجانية في الوقت الحالي." });
-      }
-      throw lastError || new Error("جميع مفاتيح API فشلت");
-    } catch (error) {
-      console.error("Final Error from Gemini in smart-search:", error);
-      res.status(500).json({ error: "حدث خطأ أثناء البحث الذكي." });
+      return res.status(429).json({ error: "تم تفعيل الفلترة الذكية المحلية بسبب ضغط الطلبات." });
+    } catch (error: any) {
+      console.error("Final Error in smart-search:", error);
+      return res.status(500).json({ error: "حدث خطأ أثناء البحث الذكي." });
     }
   });
 
-  // =========================================================================
-  // AI Mechanic DZ: Real Wi-Fi ELM327 TCP Socket Bridge + Trilingual AI API
-  // =========================================================================
-  interface WifiObdSession {
-    socket: net.Socket;
-    host: string;
-    port: number;
-    buffer: string;
-    lastActive: number;
-    pendingResolve: ((value: string) => void) | null;
-    pendingReject: ((err: Error) => void) | null;
-    timeoutHandle: NodeJS.Timeout | null;
-  }
-
-  const wifiObdSessions = new Map<string, WifiObdSession>();
-
-  const closeWifiSession = (sessionId: string) => {
-    const sess = wifiObdSessions.get(sessionId);
-    if (!sess) return;
-    if (sess.timeoutHandle) clearTimeout(sess.timeoutHandle);
-    try { sess.socket.destroy(); } catch {}
-    wifiObdSessions.delete(sessionId);
-  };
-
-  setInterval(() => {
-    const now = Date.now();
-    for (const [id, sess] of wifiObdSessions.entries()) {
-      if (now - sess.lastActive > 10 * 60 * 1000) {
-        closeWifiSession(id);
-      }
-    }
-  }, 60 * 1000).unref();
-
-  app.post("/api/obd/wifi/connect", async (req, res) => {
-    try {
-      const host = String(req.body?.host || "192.168.0.10").trim();
-      const port = Number(req.body?.port || 35000);
-
-      if (!host || host === "169.254.169.254" || !/^[a-zA-Z0-9.\-:]+$/.test(host)) {
-        return res.status(400).json({ error: "عنوان IP أو المضيف غير صالح." });
-      }
-      if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        return res.status(400).json({ error: "رقم المنفذ (Port) غير صالح." });
-      }
-
-      const isPrivateLan =
-        host.startsWith("192.168.") ||
-        host.startsWith("10.") ||
-        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
-
-      const sessionId = crypto.randomUUID();
-      const socket = net.createConnection({ host, port });
-
-      let settled = false;
-      const connectTimer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        try { socket.destroy(); } catch {}
-        res.status(504).json({
-          error: isPrivateLan
-            ? `العنوان ${host}:${port} شبكة Wi-Fi محلية داخل هاتفك، والخادم السحابي لا يرى شبكتك المحلية مباشرة. استخدم تبويب «ربط هاتف ثانٍ / جسر Wi-Fi (كود)» للاتصال الحقيقي فوراً.`
-            : `تعذر الوصول إلى جهاز ELM327 Wi-Fi على ${host}:${port}.`
-        });
-      }, isPrivateLan ? 2200 : 4500);
-
-      socket.on("connect", () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(connectTimer);
-        const sess: WifiObdSession = {
-          socket,
-          host,
-          port,
-          buffer: "",
-          lastActive: Date.now(),
-          pendingResolve: null,
-          pendingReject: null,
-          timeoutHandle: null,
-        };
-        socket.on("data", (chunk) => {
-          sess.lastActive = Date.now();
-          sess.buffer += chunk.toString("ascii");
-          if (sess.buffer.includes(">") && sess.pendingResolve) {
-            const out = sess.buffer.split(">")[0].trim();
-            sess.buffer = "";
-            if (sess.timeoutHandle) clearTimeout(sess.timeoutHandle);
-            const resolve = sess.pendingResolve;
-            sess.pendingResolve = null;
-            sess.pendingReject = null;
-            resolve(out);
-          }
-        });
-        socket.on("close", () => {
-          if (sess.pendingReject) sess.pendingReject(new Error("انقطع اتصال Wi-Fi ELM327."));
-          wifiObdSessions.delete(sessionId);
-        });
-        socket.on("error", (err) => {
-          if (sess.pendingReject) sess.pendingReject(err);
-          closeWifiSession(sessionId);
-        });
-        wifiObdSessions.set(sessionId, sess);
-        res.json({ sessionId, host, port, connected: true });
-      });
-
-      socket.on("error", (err: any) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(connectTimer);
-        res.status(502).json({
-          error: isPrivateLan
-            ? `فشل الوصول للعنوان المحلي ${host}:${port} من السحابة (${err?.code || "LAN"}). استخدم وضع «كود الربط بين جهازين / جسر Wi-Fi» المتاح في نفس الصفحة.`
-            : `فشل الاتصال بـ ${host}:${port} (${err?.code || err?.message || "خطأ شبكة"}).`
-        });
-      });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || "تعذر تهيئة اتصال Wi-Fi." });
-    }
-  });
-
-  app.post("/api/obd/wifi/command", async (req, res) => {
-    const sessionId = String(req.body?.sessionId || "");
-    const command = String(req.body?.command || "").trim();
-    const timeoutMs = Math.min(Math.max(Number(req.body?.timeoutMs || 4000), 500), 12000);
-
-    const sess = wifiObdSessions.get(sessionId);
-    if (!sess) {
-      return res.status(404).json({ error: "جلسة Wi-Fi غير موجودة أو انتهت صلاحيتها." });
-    }
-    if (!command || command.length > 64) {
-      return res.status(400).json({ error: "أمر OBD غير صالح." });
-    }
-
-    try {
-      const reply = await new Promise<string>((resolve, reject) => {
-        sess.buffer = "";
-        sess.pendingResolve = resolve;
-        sess.pendingReject = reject;
-        sess.lastActive = Date.now();
-        sess.timeoutHandle = setTimeout(() => {
-          const partial = sess.buffer.trim();
-          sess.pendingResolve = null;
-          sess.pendingReject = null;
-          sess.buffer = "";
-          if (partial) {
-            resolve(partial);
-          } else {
-            reject(new Error("انتهت مهلة انتظار استجابة وحدة التحكم ECU."));
-          }
-        }, timeoutMs);
-        sess.socket.write(`${command}\r`, "ascii");
-      });
-      res.json({ raw: reply });
-    } catch (err: any) {
-      res.status(504).json({ error: err?.message || "فشل إرسال الأمر للجهاز." });
-    }
-  });
-
-  app.post("/api/obd/wifi/disconnect", (req, res) => {
-    const sessionId = String(req.body?.sessionId || "");
-    closeWifiSession(sessionId);
-    res.json({ disconnected: true });
-  });
-
-  // =========================================================================
-  // AI Mechanic DZ: Real Cross-Device OBD2 Relay (Phone-to-Phone & Local Bridge)
-  // =========================================================================
-  interface RelayCommandItem {
-    commandId: string;
-    command: string;
-    resolve: (raw: string) => void;
-    reject: (err: Error) => void;
-    timer: NodeJS.Timeout;
-  }
-
-  interface RelayRoom {
-    code: string;
-    token: string;
-    label: string;
-    createdAt: number;
-    lastResponderSeen: number;
-    queue: { commandId: string; command: string }[];
-    inFlight: Map<string, RelayCommandItem>;
-    pollWaiter: ((item: { commandId: string; command: string } | null) => void) | null;
-    pollTimer: NodeJS.Timeout | null;
-  }
-
-  const relayRooms = new Map<string, RelayRoom>();
-
-  const cleanupRelayRoom = (code: string) => {
-    const room = relayRooms.get(code);
-    if (!room) return;
-    if (room.pollTimer) clearTimeout(room.pollTimer);
-    if (room.pollWaiter) room.pollWaiter(null);
-    for (const cmd of room.inFlight.values()) {
-      clearTimeout(cmd.timer);
-      cmd.reject(new Error("تم إغلاق جلسة الربط من الطرف الآخر."));
-    }
-    relayRooms.delete(code);
-  };
-
-  setInterval(() => {
-    const now = Date.now();
-    for (const [code, room] of relayRooms.entries()) {
-      if (now - room.lastResponderSeen > 10 * 60 * 1000) {
-        cleanupRelayRoom(code);
-      }
-    }
-  }, 60 * 1000).unref();
-
-  app.post("/api/obd/relay/register", (req, res) => {
-    const requestedCode = String(req.body?.code || "").replace(/\D/g, "").slice(0, 6);
-    const label = String(req.body?.label || "هاتف / جسر ELM327").slice(0, 80);
-
-    let code = requestedCode.length === 6 ? requestedCode : String(Math.floor(100000 + Math.random() * 900000));
-    while (relayRooms.has(code) && !requestedCode) {
-      code = String(Math.floor(100000 + Math.random() * 900000));
-    }
-    if (relayRooms.has(code)) {
-      cleanupRelayRoom(code);
-    }
-
-    const token = crypto.randomUUID();
-    const room: RelayRoom = {
-      code,
-      token,
-      label,
-      createdAt: Date.now(),
-      lastResponderSeen: Date.now(),
-      queue: [],
-      inFlight: new Map(),
-      pollWaiter: null,
-      pollTimer: null,
-    };
-    relayRooms.set(code, room);
-    res.json({ code, token, label });
-  });
-
-  app.get("/api/obd/relay/poll", (req, res) => {
-    const code = String(req.query.code || "").trim();
-    const token = String(req.query.token || "").trim();
-    const room = relayRooms.get(code);
-
-    if (!room || room.token !== token) {
-      return res.status(404).json({ error: "رمز الربط غير موجود أو منتهي الصلاحية." });
-    }
-
-    room.lastResponderSeen = Date.now();
-
-    if (room.queue.length > 0) {
-      const next = room.queue.shift()!;
-      return res.json(next);
-    }
-
-    if (room.pollWaiter) {
-      if (room.pollTimer) clearTimeout(room.pollTimer);
-      room.pollWaiter(null);
-      room.pollWaiter = null;
-    }
-
-    let responded = false;
-    room.pollWaiter = (item) => {
-      if (responded) return;
-      responded = true;
-      if (room.pollTimer) clearTimeout(room.pollTimer);
-      room.pollWaiter = null;
-      room.lastResponderSeen = Date.now();
-      res.json(item || { commandId: null, command: null });
-    };
-
-    room.pollTimer = setTimeout(() => {
-      if (room.pollWaiter) room.pollWaiter(null);
-    }, 12000);
-
-    req.on("close", () => {
-      if (!responded && room.pollTimer) clearTimeout(room.pollTimer);
-      if (room.pollWaiter) room.pollWaiter = null;
-    });
-  });
-
-  app.post("/api/obd/relay/respond", (req, res) => {
-    const code = String(req.body?.code || "").trim();
-    const token = String(req.body?.token || "").trim();
-    const commandId = String(req.body?.commandId || "").trim();
-    const raw = String(req.body?.raw ?? "");
-
-    const room = relayRooms.get(code);
-    if (!room || room.token !== token) {
-      return res.status(404).json({ error: "رمز الربط غير صالح." });
-    }
-    room.lastResponderSeen = Date.now();
-
-    const item = room.inFlight.get(commandId);
-    if (item) {
-      clearTimeout(item.timer);
-      room.inFlight.delete(commandId);
-      item.resolve(raw);
-    }
-    res.json({ ok: true });
-  });
-
-  app.post("/api/obd/relay/join", (req, res) => {
-    const code = String(req.body?.code || "").trim();
-    const room = relayRooms.get(code);
-    if (!room) {
-      return res.status(404).json({ error: "لم يتم العثور على جهاز بهذا الكود. افتح وضع المرسل على الهاتف الثاني أو شغّل الجسر أولاً." });
-    }
-    const ageMs = Date.now() - room.lastResponderSeen;
-    if (ageMs > 30_000) {
-      return res.status(410).json({ error: "الهاتف الثاني أو الجسر غير نشط حالياً. أعد تفعيله على الجهاز الآخر." });
-    }
-    res.json({ connected: true, code: room.code, label: room.label });
-  });
-
-  app.post("/api/obd/relay/command", async (req, res) => {
-    const code = String(req.body?.code || "").trim();
-    const command = String(req.body?.command || "").trim();
-    const timeoutMs = Math.min(Math.max(Number(req.body?.timeoutMs || 5000), 800), 12000);
-
-    const room = relayRooms.get(code);
-    if (!room) {
-      return res.status(404).json({ error: "انتهت جلسة الربط مع الجهاز الآخر." });
-    }
-    if (!command || command.length > 64) {
-      return res.status(400).json({ error: "أمر OBD غير صالح." });
-    }
-
-    const commandId = crypto.randomUUID();
-    try {
-      const reply = await new Promise<string>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          room.inFlight.delete(commandId);
-          reject(new Error(`لم يرد الجهاز الآخر على الأمر ${command} في الوقت المحدد.`));
-        }, timeoutMs);
-
-        room.inFlight.set(commandId, { commandId, command, resolve, reject, timer });
-
-        if (room.pollWaiter) {
-          const w = room.pollWaiter;
-          room.pollWaiter = null;
-          w({ commandId, command });
-        } else {
-          room.queue.push({ commandId, command });
-        }
-      });
-      res.json({ raw: reply });
-    } catch (err: any) {
-      res.status(504).json({ error: err?.message || "تعذر استلام الرد عبر الجسر." });
-    }
-  });
-
-  app.post("/api/obd/relay/disconnect", (req, res) => {
-    const code = String(req.body?.code || "").trim();
-    cleanupRelayRoom(code);
-    res.json({ disconnected: true });
-  });
-
-  // Trilingual AI Mechanic DZ Diagnostic Engine
-  app.post("/api/gemini/mechanic-diagnose", async (req, res) => {
+  // API Route for Spare Parts AI Smart Search (Strict Grounded Retrieval)
+  app.post("/api/gemini/parts-smart-search", async (req, res) => {
     try {
       const keys = getGeminiKeys();
-      let lastError: any = null;
-      const {
-        vehicle,
-        confirmedDtcs,
-        pendingDtcs,
-        permanentDtcs,
-        freezeFrame,
-        liveSnapshot,
-        glossaryTerms,
-        pricingMatches,
-      } = req.body;
-
-      const confirmedList = Array.isArray(confirmedDtcs) ? confirmedDtcs : [];
-      const pendingList = Array.isArray(pendingDtcs) ? pendingDtcs : [];
-      const permanentList = Array.isArray(permanentDtcs) ? permanentDtcs : [];
-
-      if (confirmedList.length === 0 && pendingList.length === 0 && permanentList.length === 0) {
-        return res.status(400).json({ error: "لا توجد أكواد أعطال لتحليلها. اقرأ الأكواد من السيارة أو أضف كوداً يدوياً أولاً." });
+      const { query = "", partsSummary = [] } = req.body || {};
+      if (!query || typeof query !== "string" || !query.trim()) {
+        return res.status(400).json({ error: "يرجى كتابة القطعة التي تبحث عنها." });
       }
 
-      const systemInstruction = `أنت رئيس مهندسي تشخيص الأعطال والكهرباء الميكانيكية في منصة AI Mechanic DZ الجزائرية.
-مهمتك تحليل أكواد الأعطال (المؤكدة vs المعلقة/الدائمة) وإطار التجميد Freeze Frame والبيانات الحية بدقة علمية صارمة:
+      const systemInstruction = `أنت المساعد الذكي المتخصص في سوق قطع غيار السيارات بالجزائر (MARKET AUTO DZ).
+مهمتك الصارمة:
+1) تحليل طلب المستخدم (بالعربية أو الدارجة الجزائرية أو الفرنسية) وتحويله إلى فلاتر بحث دقيقة:
+   - categoryId (واحد من: engines, gearbox_clutch, brakes, suspension_steering, electrical_sensors, cooling_ac, body_doors_glass, lighting, wheels_tires, filters_oils_belts, interior_accessories, small_misc، أو فارغ)
+   - partKeywords (اسم القطعة المستخلص مثل محرك، موتور، بواط فيتاس، توربو، بلاكات، رادياتور، فار، كابتور...)
+   - brand (الماركة بالإنجليزية مثل Renault, Peugeot, Volkswagen, Hyundai, Dacia, Toyota, Kia, Seat, Fiat, Citroen, Skoda, Chery, Geely)
+   - model (الموديل مثل Clio 4, Symbol, Golf 7, 208, Accent, Stepway...)
+   - year (رقم السنة أو null)
+   - engineType (مثل 1.5 dCi, 1.6 HDi, 2.0 TDI, 1.2 Essence)
+   - oemNumber (رقم القطعة OEM إن ذكر)
+   - condition (واحد من: جديد أصلي، جديد بديل، مستعمل، مجدد أو فارغ)
+   - originType (واحد من: أصلي، بديل أو فارغ)
+   - maxPrice (بالدينار الجزائري! تذكر: 18 مليون سنتيم = 1800000 دج)
+   - minPrice (بالدينار الجزائري أو null)
+   - wilaya (الولاية بالعربية مثل سوق أهراس، سطيف، الجزائر، وهران، قسنطينة...)
+   - nearWilaya (إذا قال المستخدم قريب من ولاية معينة ضعها هنا)
+2) البحث فقط في قائمة الإعلانات الحقيقية المرسلة لك (partsSummary).
+   - يمنع منعاً باتاً اختراع أي إعلان أو سعر أو رقم هاتف أو معلومة غير موجودة في partsSummary!
+   - رتب معرفات الإعلانات المطابقة في rankedIds حسب مدى المطابقة والسعر والموقع والجودة.
 
-قواعد إلزامية لا تقبل التنازل:
-1. اللغات الثلاث لكل عطل:
-   - darijaExplanation: شرح عملي بالدارجة الجزائرية الأصيلة بمصطلحات الميكانيكيين في الجزائر (مثل: كاتليزار، بابيو، ديبيمتر، لابوبين، سوند لامبدا، فان EGR، بومبو، تيرموسطا، فاب، إلخ).
-   - arabicExplanation: شرح تقني واضح بالعربية الفصحى.
-   - frenchExplanation: Explication technique précise en français automobile (capteurs, faisceau, calculateur ECU, valeurs de référence).
-2. التمييز الصارم:
-   - افصل بين الأكواد المؤكدة (Confirmed) والاحتمالات التشخيصية، ولا تدّعِ أن OBD-II يكشف الأعطال الميكانيكية البحتة غير الإلكترونية (مثل تآكل قرص الأمبرياج أو السيسبونسيو أو المكابح) إلا كاحتمال يحتاج فحصاً ميدانياً بالعين/اليد.
-3. التسعير الواقعي في الجزائر (بالدينار الجزائري دج):
-   - إذا وُجدت أسعار مطابقة في pricingMatches المرسلة، اعتمد عليها حرفياً مع ذكر أنها من قاعدة الأسعار.
-   - إذا لم يوجد سعر مطابق في pricingMatches، لا تخترع سعراً وكأنه مؤكد: اذكر "السعر غير مسجل في قاعدة الأسعار المحلية لهذا الموديل حالياً" وقدم تقديراً تقريبياً غير ملزم في حقل partsCostText/laborCostText مع تنبيه صريح.
-4. لكل عطل أعطِ:
-   - severityLevel من 1 إلى 4 (1: بسيط، 2: متوسط، 3: مرتفع يتطلب فحصاً قريباً، 4: خطير قد يتلف المحرك أو يهدد السلامة).
-   - driveSafety: "safe" | "caution" | "stop_immediately".
-   - confidencePercent (رقم 0-100) مع توضيح أنها نسبة تقديرية غير قاطعة دون فحص ميداني.`;
+أجب بصيغة JSON فقط:
+{
+  "extractedFilters": {
+    "categoryId": "",
+    "partKeywords": "",
+    "brand": "",
+    "model": "",
+    "year": null,
+    "engineType": "",
+    "oemNumber": "",
+    "condition": "",
+    "originType": "",
+    "minPrice": null,
+    "maxPrice": null,
+    "wilaya": "",
+    "nearWilaya": ""
+  },
+  "rankedIds": [],
+  "matchSummary": "ملخص واضح للفلاتر المستخرجة",
+  "explainReason": "شرح مختصر مبني فقط على الإعلانات الحقيقية الموجودة"
+}`;
 
-      const responseSchema = {
-        type: Type.OBJECT,
-        properties: {
-          overallVerdictDarija: { type: Type.STRING },
-          overallVerdictArabic: { type: Type.STRING },
-          overallVerdictFrench: { type: Type.STRING },
-          confirmedVsProbabilitiesNote: { type: Type.STRING },
-          mechanicalLimitationsNote: { type: Type.STRING },
-          diagnoses: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                code: { type: Type.STRING },
-                codeCategory: { type: Type.STRING },
-                faultName: { type: Type.STRING },
-                darijaExplanation: { type: Type.STRING },
-                arabicExplanation: { type: Type.STRING },
-                frenchExplanation: { type: Type.STRING },
-                probableCauses: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      cause: { type: Type.STRING },
-                      probability: { type: Type.NUMBER },
-                      note: { type: Type.STRING },
-                    },
-                    required: ["cause", "probability", "note"],
-                  },
-                },
-                partsToCheck: { type: Type.ARRAY, items: { type: Type.STRING } },
-                confirmationTests: { type: Type.ARRAY, items: { type: Type.STRING } },
-                proposedFix: { type: Type.STRING },
-                severityLevel: { type: Type.NUMBER },
-                driveSafety: { type: Type.STRING },
-                driveSafetyNote: { type: Type.STRING },
-                partsCostText: { type: Type.STRING },
-                laborCostText: { type: Type.STRING },
-                repairDuration: { type: Type.STRING },
-                confidencePercent: { type: Type.NUMBER },
-                confidenceDisclaimer: { type: Type.STRING },
-                pricingNote: { type: Type.STRING },
-              },
-              required: [
-                "code", "codeCategory", "faultName",
-                "darijaExplanation", "arabicExplanation", "frenchExplanation",
-                "probableCauses", "partsToCheck", "confirmationTests",
-                "proposedFix", "severityLevel", "driveSafety", "driveSafetyNote",
-                "partsCostText", "laborCostText", "repairDuration",
-                "confidencePercent", "confidenceDisclaimer", "pricingNote"
-              ],
-            },
-          },
-        },
-        required: [
-          "overallVerdictDarija",
-          "overallVerdictArabic",
-          "overallVerdictFrench",
-          "confirmedVsProbabilitiesNote",
-          "mechanicalLimitationsNote",
-          "diagnoses",
-        ],
-      };
-
-      const promptPayload = `معلومات السيارة:
-${JSON.stringify(vehicle || {})}
-
-الأكواد المؤكدة (Confirmed DTCs - Mode 03):
-${JSON.stringify(confirmedList)}
-
-الأكواد المعلقة (Pending DTCs - Mode 07):
-${JSON.stringify(pendingList)}
-
-الأكواد الدائمة (Permanent DTCs - Mode 0A):
-${JSON.stringify(permanentList)}
-
-بيانات إطار التجميد الحقيقية (Freeze Frame - Mode 02):
-${JSON.stringify(freezeFrame || null)}
-
-آخر قراءات الحساسات الحية (Live Data غير المختلقة):
-${JSON.stringify(liveSnapshot || null)}
-
-قاموس المصطلحات الجزائرية المرجعي:
-${JSON.stringify((Array.isArray(glossaryTerms) ? glossaryTerms : []).slice(0, 20))}
-
-الأسعار المسجلة فعلياً في قاعدة الأسعار لهذه السيارة/الولاية:
-${JSON.stringify((Array.isArray(pricingMatches) ? pricingMatches : []).slice(0, 15))}`;
-
+      const safeSummary = Array.isArray(partsSummary) ? partsSummary.slice(0, 60) : [];
+      const prompt = `طلب المستخدم:\n"${query.trim()}"\n\nالإعلانات الحقيقية المتوفرة (${safeSummary.length}):\n${JSON.stringify(safeSummary)}`;
       const shuffledKeys = [...keys].sort(() => Math.random() - 0.5);
-      const modelsToTry = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
-      let isRateLimited = false;
+      const modelsToTry = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash-8b"];
 
-      for (let i = 0; i < shuffledKeys.length; i++) {
+      for (let i = 0; i < Math.min(shuffledKeys.length, 3); i++) {
         for (const modelName of modelsToTry) {
           try {
             const ai = new GoogleGenAI({
               apiKey: shuffledKeys[i],
-              httpOptions: {
-                headers: { "User-Agent": "aistudio-build" },
-              },
+              httpOptions: { headers: { "User-Agent": "aistudio-build" } },
             });
-
             const response = await ai.models.generateContent({
               model: modelName,
-              contents: promptPayload,
+              contents: prompt,
               config: {
                 systemInstruction,
+                temperature: 0.1,
                 responseMimeType: "application/json",
-                responseSchema,
-                ...(modelName === "gemini-4-hydrogen" ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
               },
             });
-
-            const raw = (response.text || "").trim();
-            if (!raw) throw new Error("Empty response");
-            return res.json(JSON.parse(raw));
-          } catch (error: any) {
-            lastError = error;
-            if (error?.message?.includes("429") || error?.message?.includes("Quota exceeded") || error?.status === "RESOURCE_EXHAUSTED") {
-              isRateLimited = true;
-            }
+            let responseText = response.text || "";
+            const jsonMatch = responseText.match(/\{[\s\S]*\}/);
+            if (jsonMatch) responseText = jsonMatch[0];
+            const parsed = JSON.parse(responseText);
+            const validIds = new Set(safeSummary.map((p: any) => p.id));
+            parsed.rankedIds = Array.isArray(parsed.rankedIds)
+              ? parsed.rankedIds.filter((id: string) => validIds.has(id))
+              : [];
+            return res.json(parsed);
+          } catch (err: any) {
+            console.error(`parts-smart-search error key ${i} model ${modelName}:`, err?.message);
           }
         }
       }
 
-      if (isRateLimited) {
-        return res.status(429).json({ error: "عذراً، تم تجاوز الحد المسموح به للطلبات المجانية في الوقت الحالي." });
-      }
-      throw lastError || new Error("جميع مفاتيح API فشلت");
-    } catch (error) {
-      console.error("Final Error in mechanic-diagnose:", error);
-      res.status(500).json({ error: "حدث خطأ أثناء تحليل الأعطال بالذكاء الاصطناعي." });
+      return res.status(429).json({ error: "تم تفعيل البحث الذكي المحلي." });
+    } catch (error: any) {
+      console.error("Final Error in parts-smart-search:", error);
+      return res.status(500).json({ error: "حدث خطأ أثناء البحث الذكي عن قطع الغيار." });
     }
   });
 

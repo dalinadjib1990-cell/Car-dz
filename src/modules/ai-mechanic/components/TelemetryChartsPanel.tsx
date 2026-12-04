@@ -256,6 +256,16 @@ export default function TelemetryChartsPanel({
 
         <div className="glass-card p-3.5 border border-white/10 bg-[#0d1422]/80">
           <div className="flex items-center justify-between text-[11px] text-slate-400 font-bold mb-1">
+            <span>حمل المحرك (0104)</span>
+            <Gauge size={14} className="text-cyan-300" />
+          </div>
+          <p className="text-sm font-black text-white tabular-nums">
+            {formatMetric(latest?.engineLoadPct, '%')}
+          </p>
+        </div>
+
+        <div className="glass-card p-3.5 border border-white/10 bg-[#0d1422]/80">
+          <div className="flex items-center justify-between text-[11px] text-slate-400 font-bold mb-1">
             <span>تعديل الوقود STFT / LTFT</span>
             <Flame size={14} className="text-orange-400" />
           </div>

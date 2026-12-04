@@ -14,6 +14,7 @@ import {
 import { VirtualEcuState, processElm327Command } from '../obd/elm327Responder';
 import { toast } from 'sonner';
 import { cn } from '../../../lib/utils';
+import { getConfiguredApiBaseUrl, resolveApiUrl } from '../../../utils/apiUrl';
 
 interface SecondPhoneLinkPanelProps {
   onClose?: () => void;
@@ -59,7 +60,7 @@ export default function SecondPhoneLinkPanel({ onClose }: SecondPhoneLinkPanelPr
     hostingRef.current = false;
     setIsHosting(false);
     if (pairingCode) {
-      await fetch('/api/obd/relay/disconnect', {
+      await fetch(resolveApiUrl('/api/obd/relay/disconnect'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: pairingCode }),
@@ -78,7 +79,7 @@ export default function SecondPhoneLinkPanel({ onClose }: SecondPhoneLinkPanelPr
   const startHostingPhoneEcu = async () => {
     setIsRegistering(true);
     try {
-      const res = await fetch('/api/obd/relay/register', {
+      const res = await fetch(resolveApiUrl('/api/obd/relay/register'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ label: 'هاتف ثانٍ (جهاز ELM327 / ECU)' }),
@@ -100,7 +101,7 @@ export default function SecondPhoneLinkPanel({ onClose }: SecondPhoneLinkPanelPr
         while (hostingRef.current) {
           try {
             const pRes = await fetch(
-              `/api/obd/relay/poll?code=${encodeURIComponent(code)}&token=${encodeURIComponent(token)}`
+              resolveApiUrl(`/api/obd/relay/poll?code=${encodeURIComponent(code)}&token=${encodeURIComponent(token)}`)
             );
             if (!pRes.ok) {
               if (pRes.status === 404) {
@@ -122,7 +123,7 @@ export default function SecondPhoneLinkPanel({ onClose }: SecondPhoneLinkPanelPr
                 }));
               });
 
-              await fetch('/api/obd/relay/respond', {
+              await fetch(resolveApiUrl('/api/obd/relay/respond'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -178,7 +179,10 @@ export default function SecondPhoneLinkPanel({ onClose }: SecondPhoneLinkPanelPr
     setNewDtc('');
   };
 
-  const appOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://your-app.run.app';
+  const configuredBase = getConfiguredApiBaseUrl();
+  const appOrigin = configuredBase || (typeof window !== 'undefined' && !window.location.origin.includes('localhost')
+    ? window.location.origin
+    : 'https://your-car-dz-app.vercel.app');
   const nodeBridgeSnippet = `// احفظ الملف باسم obd-wifi-bridge.mjs وشغّله عبر Termux أو Node.js:
 // node obd-wifi-bridge.mjs
 import net from 'node:net';
