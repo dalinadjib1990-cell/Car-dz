@@ -115,7 +115,7 @@ ${userMessage}`;
 
     const shuffledKeys = [...keys].sort(() => Math.random() - 0.5);
     const maxTries = Math.min(shuffledKeys.length, 3);
-    const modelsToTry = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro"];
+    const modelsToTry = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.1-flash-lite", "gemini-3.8-flash"];
 
     for (let i = 0; i < maxTries; i++) {
       for (const modelName of modelsToTry) {

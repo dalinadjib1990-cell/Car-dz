@@ -130,7 +130,7 @@ ${userMessage}
 
       // Try keys randomly or sequentially until one succeeds
       const shuffledKeys = [...keys].sort(() => Math.random() - 0.5);
-      const modelsToTry = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro"];
+      const modelsToTry = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.1-flash-lite", "gemini-3.8-flash"];
 
       let isRateLimited = false;
 
@@ -237,7 +237,7 @@ ${userMessage}
       }
 
       const shuffledKeys = [...keys].sort(() => Math.random() - 0.5);
-      const modelsToTry = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro"];
+      const modelsToTry = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.1-flash-lite", "gemini-3.8-flash"];
 
       let isRateLimited = false;
 
@@ -431,7 +431,7 @@ ${JSON.stringify((marketData || []).slice(0, 20))}` : `طلب تحليل عام 
 ${JSON.stringify((marketData || []).slice(0, 20))}`);
 
       const shuffledKeys = [...keys].sort(() => Math.random() - 0.5);
-      const modelsToTry = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash-8b"];
+      const modelsToTry = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.1-flash-lite", "gemini-3.8-flash"];
 
       let isRateLimited = false;
       for (let i = 0; i < shuffledKeys.length; i++) {
@@ -571,7 +571,7 @@ ${JSON.stringify((marketData || []).slice(0, 20))}`);
 
       const prompt = `طلب المستخدم:\n"${query.trim()}"\n\nالإعلانات المتوفرة (${Array.isArray(adsSummary) ? adsSummary.length : 0}):\n${JSON.stringify(Array.isArray(adsSummary) ? adsSummary.slice(0, 45) : [])}`;
       const shuffledKeys = [...keys].sort(() => Math.random() - 0.5);
-      const modelsToTry = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash-8b"];
+      const modelsToTry = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.1-flash-lite", "gemini-3.8-flash"];
 
       for (let i = 0; i < Math.min(shuffledKeys.length, 3); i++) {
         for (const modelName of modelsToTry) {
@@ -660,7 +660,7 @@ ${JSON.stringify((marketData || []).slice(0, 20))}`);
       const safeSummary = Array.isArray(partsSummary) ? partsSummary.slice(0, 60) : [];
       const prompt = `طلب المستخدم:\n"${query.trim()}"\n\nالإعلانات الحقيقية المتوفرة (${safeSummary.length}):\n${JSON.stringify(safeSummary)}`;
       const shuffledKeys = [...keys].sort(() => Math.random() - 0.5);
-      const modelsToTry = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash-8b"];
+      const modelsToTry = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.1-flash-lite", "gemini-3.8-flash"];
 
       for (let i = 0; i < Math.min(shuffledKeys.length, 3); i++) {
         for (const modelName of modelsToTry) {

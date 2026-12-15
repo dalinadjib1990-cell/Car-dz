@@ -482,6 +482,16 @@ async function inspectSingleImage(
       }
     }
 
+  const rawErrMsg = String(lastError?.message || "");
+  let friendlyError = "تعذر تحليل الصورة عبر الخبير البصري حالياً، يرجى إعادة المحاولة.";
+  if (rawErrMsg.includes("503") || rawErrMsg.includes("UNAVAILABLE")) {
+    friendlyError = "خدمة الفحص تشهد ضغطاً مؤقتاً حالياً، يرجى إعادة المحاولة بعد ثوانٍ.";
+  } else if (rawErrMsg.includes("429") || rawErrMsg.includes("RESOURCE_EXHAUSTED")) {
+    friendlyError = "تم الوصول إلى الحد المؤقت للطلبات، يرجى الانتظار دقيقة ثم المحاولة.";
+  } else if (rawErrMsg.includes("INVALID_ARGUMENT") || rawErrMsg.includes('"code":400')) {
+    friendlyError = "تنسيق هذه الصورة غير صالح أو تالف، يرجى اختيار صورة أخرى واضحة.";
+  }
+
   return {
     result: {
       imageIndex,
@@ -493,7 +503,7 @@ async function inspectSingleImage(
       summary: "",
       paint_analysis: "",
       invalid_coordinates_count: 0,
-      error: `فشل تحليل الصورة عبر Gemini: ${lastError?.message || "خطأ غير متوقع"}`,
+      error: friendlyError,
       defects: [],
     },
     remanufacturedZones: [],

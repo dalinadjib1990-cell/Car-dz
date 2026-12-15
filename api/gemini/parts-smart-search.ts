@@ -81,7 +81,7 @@ export default async function handler(req: any, res: any) {
     const prompt = `طلب المستخدم:\n"${query.trim()}"\n\nالإعلانات الحقيقية المتوفرة في قاعدة البيانات (${safeSummary.length} إعلان):\n${JSON.stringify(safeSummary)}`;
 
     const shuffledKeys = [...keys].sort(() => Math.random() - 0.5);
-    const modelsToTry = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash-8b"];
+    const modelsToTry = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.1-flash-lite", "gemini-3.8-flash"];
 
     for (let i = 0; i < Math.min(shuffledKeys.length, 3); i++) {
       for (const modelName of modelsToTry) {
