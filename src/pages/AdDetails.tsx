@@ -9,7 +9,7 @@ import {
   MapPin, Calendar, Gauge, CheckCircle2, Phone, MessageSquare, 
   Share2, Heart, ChevronLeft, ChevronRight, User, Star, ShieldCheck,
   Zap, Info, Trash2, Edit2, Activity, X, Search, Droplets, CheckCircle,
-  AlertTriangle, Thermometer, Bot, Loader2, LineChart as LineChartIcon, Scan
+  AlertTriangle, Thermometer, Bot, Loader2, LineChart as LineChartIcon, Scan, Compass
 } from 'lucide-react';
 import { cn, generateId } from '../lib/utils';
 import { toast } from 'sonner';
@@ -19,6 +19,9 @@ import {
 } from 'recharts';
 import MarketAnalysisPopup from '../components/MarketAnalysisPopup';
 import ExpertPhotoInspectorModal from '../components/ExpertPhotoInspectorModal';
+import Car360ViewerModal from '../components/Car360ViewerModal';
+import Car360GeneratorStudioModal from '../components/Car360GeneratorStudioModal';
+import { Car360SimulationData } from '../types';
 import Markdown from 'react-markdown';
 import rehypeRaw from 'rehype-raw';
 import { autoDeleteChatsForAd } from '../services/chatService';
@@ -49,9 +52,49 @@ export default function AdDetails() {
   const [showZoom, setShowZoom] = useState(false);
   const [showMarketAnalysis, setShowMarketAnalysis] = useState(false);
   const [showPhotoInspector, setShowPhotoInspector] = useState(false);
+  const [show360Viewer, setShow360Viewer] = useState(false);
+  const [show360Studio, setShow360Studio] = useState(false);
   const [assessingCar, setAssessingCar] = useState(false);
   const [aiAssessmentResult, setAiAssessmentResult] = useState<string | null>(null);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
+
+  const isAdOwnerOrAdmin = Boolean(
+    ad && user && (user.uid === ad.userId || isAdmin || profile?.role === 'admin')
+  );
+
+  const handleOpen360Experience = () => {
+    if (!ad) return;
+    if (ad.simulator360 && ad.simulator360.angles?.length > 0) {
+      // Reuse already-saved 360° simulation URLs (zero Gemini API calls)
+      setShow360Viewer(true);
+      return;
+    }
+    if (isAdOwnerOrAdmin) {
+      setShow360Studio(true);
+      return;
+    }
+    toast.info('لم يقم البائع بتوليد عرض 360° لهذا الإعلان بعد — يمكنك استعراض الصور الأصلية.');
+    setShow360Viewer(true);
+  };
+
+  const handleSave360Simulation = async (simData: Car360SimulationData) => {
+    if (!ad) return;
+    setAd((prev) => (prev ? { ...prev, simulator360: simData } : prev));
+    try {
+      const localAds = JSON.parse(localStorage.getItem('market_auto_dz_local_ads') || '[]');
+      const updatedLocal = localAds.map((item: any) =>
+        item.id === ad.id ? { ...item, simulator360: simData } : item
+      );
+      localStorage.setItem('market_auto_dz_local_ads', JSON.stringify(updatedLocal));
+    } catch (e) {
+      console.warn('LocalStorage 360 save notice:', e);
+    }
+    try {
+      await updateDoc(doc(db, 'ads', ad.id), { simulator360: simData });
+    } catch (e) {
+      console.warn('Firestore 360 save notice:', e);
+    }
+  };
 
   useEffect(() => {
     if (!id) return;
@@ -505,17 +548,30 @@ export default function AdDetails() {
                     <div className="absolute top-4 right-4 z-10 px-3.5 py-1.5 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-xs font-black text-white">
                       صور السيارة • {safeIndex + 1} / {galleryImages.length}
                     </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setShowPhotoInspector(true);
-                      }}
-                      className="absolute top-4 left-4 z-10 px-3.5 py-1.5 rounded-full bg-cyan-600/90 hover:bg-cyan-500 backdrop-blur-md border border-cyan-300/40 text-xs font-black text-white flex items-center gap-1.5 shadow-lg shadow-cyan-500/25 transition-all"
-                    >
-                      <Scan size={14} />
-                      <span>فحص الصور بالإطارات</span>
-                    </button>
+                    <div className="absolute top-4 left-4 z-10 flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpen360Experience();
+                        }}
+                        className="px-3.5 py-1.5 rounded-full bg-emerald-600/90 hover:bg-emerald-500 backdrop-blur-md border border-emerald-300/40 text-xs font-black text-white flex items-center gap-1.5 shadow-lg shadow-emerald-500/25 transition-all"
+                      >
+                        <Compass size={14} />
+                        <span>شاهد السيارة 360°</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setShowPhotoInspector(true);
+                        }}
+                        className="px-3.5 py-1.5 rounded-full bg-cyan-600/90 hover:bg-cyan-500 backdrop-blur-md border border-cyan-300/40 text-xs font-black text-white flex items-center gap-1.5 shadow-lg shadow-cyan-500/25 transition-all"
+                      >
+                        <Scan size={14} />
+                        <span>فحص الصور بالإطارات</span>
+                      </button>
+                    </div>
                     <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
                       <div className="bg-white/10 backdrop-blur-md p-4 rounded-full border border-white/20">
                         <Search className="text-white" size={24} />
@@ -1010,6 +1066,20 @@ export default function AdDetails() {
               </button>
               <button
                 type="button"
+                onClick={handleOpen360Experience}
+                className="w-full bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black py-3 rounded-xl flex items-center justify-center gap-2.5 hover:scale-[1.02] active:scale-95 transition-all shadow-[0_0_18px_rgba(16,185,129,0.3)] border border-emerald-300/40 text-sm"
+              >
+                <Compass size={20} />
+                <span>
+                  {ad.simulator360?.angles?.length
+                    ? 'شاهد السيارة 360° (AI Simulation)'
+                    : isAdOwnerOrAdmin
+                      ? 'شاهد السيارة 360° / إنشاء للبائع'
+                      : 'شاهد السيارة 360°'}
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowPhotoInspector(true)}
                 className="w-full bg-gradient-to-r from-cyan-600 to-teal-600 text-white font-black py-3 rounded-xl flex items-center justify-center gap-2.5 hover:scale-[1.02] active:scale-95 transition-all shadow-[0_0_18px_rgba(6,182,212,0.3)] border border-cyan-300/30 text-sm"
               >
@@ -1169,6 +1239,39 @@ export default function AdDetails() {
             wilaya: ad.wilaya,
           }}
           autoRunOnOpen={true}
+        />
+      )}
+      {ad && (
+        <Car360ViewerModal
+          isOpen={show360Viewer}
+          onClose={() => setShow360Viewer(false)}
+          simulation={ad.simulator360}
+          originalImages={ad.images || []}
+          carTitle={ad.title}
+          isOwnerOrAdmin={isAdOwnerOrAdmin}
+          onRequestRegenerate={() => {
+            setShow360Viewer(false);
+            setShow360Studio(true);
+          }}
+        />
+      )}
+      {ad && (
+        <Car360GeneratorStudioModal
+          isOpen={show360Studio}
+          onClose={() => setShow360Studio(false)}
+          initialImages={ad.images || []}
+          adContext={{
+            title: ad.title,
+            brand: ad.brand,
+            model: ad.model,
+            year: ad.year,
+          }}
+          existingSimulation={ad.simulator360}
+          onSavedSimulation={handleSave360Simulation}
+          onOpenViewer={() => {
+            setShow360Studio(false);
+            setShow360Viewer(true);
+          }}
         />
       )}
     </div>

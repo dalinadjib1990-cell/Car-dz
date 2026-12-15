@@ -6,9 +6,12 @@ import { useAuth } from '../hooks/useAuth';
 import { uploadToCloudinary } from '../lib/cloudinary';
 import { deduplicateAds } from '../utils/adUtils';
 import { BRANDS, MODELS, WILAYAS, FUEL_TYPES, CONDITIONS, REPAIR_OPTIONS, ENGINES, GEARBOXES, AD_TEMPLATES, YEARS, ORIGIN_COUNTRIES, getAdOriginCountry } from '../constants/data';
-import { Camera, X, Loader2, CheckCircle2, AlertCircle, PlusSquare, Info, ShieldCheck, Zap, Star, Thermometer, Droplets, Save, RefreshCw, Trash2 } from 'lucide-react';
+import { Camera, X, Loader2, CheckCircle2, AlertCircle, PlusSquare, Info, ShieldCheck, Zap, Star, Thermometer, Droplets, Save, RefreshCw, Trash2, Compass } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '../lib/utils';
+import Car360GeneratorStudioModal from '../components/Car360GeneratorStudioModal';
+import Car360ViewerModal from '../components/Car360ViewerModal';
+import { Car360SimulationData } from '../types';
 
 export default function PostAd() {
   const { user, profile } = useAuth();
@@ -17,6 +20,9 @@ export default function PostAd() {
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [images, setImages] = useState<string[]>([]);
+  const [simulator360, setSimulator360] = useState<Car360SimulationData | null>(null);
+  const [show360Studio, setShow360Studio] = useState(false);
+  const [show360Viewer, setShow360Viewer] = useState(false);
 
   // Draft Auto-Save State
   const [draftStatus, setDraftStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
@@ -215,6 +221,7 @@ export default function PostAd() {
         year: Number(formData.year),
         mileage: formData.mileage ? Number(formData.mileage) : null,
         images,
+        ...(simulator360 ? { simulator360 } : {}),
         status: 'active',
         views: 0,
         createdAt: createdAtIso,
@@ -416,6 +423,39 @@ export default function PostAd() {
                 />
               </label>
             )}
+          </div>
+
+          <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <p className="text-sm font-black text-emerald-300 flex items-center gap-2">
+                <Compass size={17} />
+                <span>AI 360° Car Simulator (اختياري)</span>
+              </p>
+              <p className="text-xs text-white/70">
+                {simulator360?.angles?.length
+                  ? `تم تجهيز ${simulator360.angles.length}/8 زوايا محاكاة بصرية وسيتم حفظها داخل الإعلان.`
+                  : 'ولّد جولة 360° تفاعلية (8 زوايا) من 5 صور لسيارتك ليشاهدها المشترون دون استهلاك متكرر.'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {simulator360?.angles?.length ? (
+                <button
+                  type="button"
+                  onClick={() => setShow360Viewer(true)}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-black text-xs"
+                >
+                  شاهد السيارة 360°
+                </button>
+              ) : null}
+              <button
+                type="button"
+                disabled={images.length === 0 || uploading}
+                onClick={() => setShow360Studio(true)}
+                className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-emerald-400/30 text-white font-black text-xs disabled:opacity-40"
+              >
+                {simulator360 ? 'تعديل / إعادة توليد 360°' : 'توليد عرض 360°'}
+              </button>
+            </div>
           </div>
         </section>
 
@@ -885,6 +925,40 @@ export default function PostAd() {
           )}
         </button>
       </form>
+
+      <Car360GeneratorStudioModal
+        isOpen={show360Studio}
+        onClose={() => setShow360Studio(false)}
+        initialImages={images}
+        adContext={{
+          title: formData.title,
+          brand: formData.brand === 'Other' ? formData.customBrand : formData.brand,
+          model: formData.model === 'Other' ? formData.customModel : formData.model,
+          year: formData.year,
+        }}
+        existingSimulation={simulator360}
+        onSavedSimulation={(sim) => {
+          setSimulator360(sim);
+        }}
+        onOpenViewer={(sim) => {
+          setSimulator360(sim);
+          setShow360Studio(false);
+          setShow360Viewer(true);
+        }}
+      />
+
+      <Car360ViewerModal
+        isOpen={show360Viewer}
+        onClose={() => setShow360Viewer(false)}
+        simulation={simulator360}
+        originalImages={images}
+        carTitle={formData.title}
+        isOwnerOrAdmin={true}
+        onRequestRegenerate={() => {
+          setShow360Viewer(false);
+          setShow360Studio(true);
+        }}
+      />
     </div>
   );
 }

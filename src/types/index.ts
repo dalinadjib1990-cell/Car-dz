@@ -13,6 +13,41 @@ export interface UserProfile {
   createdAt: any;
 }
 
+export interface Car360Identity {
+  brand: string;
+  model: string;
+  yearApprox: string;
+  colorName: string;
+  colorHex: string;
+  bodyType: string;
+  headlights: string;
+  grille: string;
+  rims: string;
+  mirrors: string;
+  distinctiveDetails: string[];
+  coveredReferenceAngles: number[];
+  identitySummaryAr: string;
+}
+
+export interface Car360AngleFrame {
+  angleDeg: 0 | 45 | 90 | 135 | 180 | 225 | 270 | 315;
+  labelAr: string;
+  imageUrl: string;
+  isConfirmedAngle: boolean;
+  isApproximate: boolean;
+  confidence: number;
+  mismatchNote?: string;
+  modelUsed?: string;
+}
+
+export interface Car360SimulationData {
+  identity: Car360Identity;
+  sourceReferenceImages: string[];
+  angles: Car360AngleFrame[];
+  createdAt: string;
+  disclaimer: string;
+}
+
 export interface Ad {
   id: string;
   userId: string;
@@ -45,6 +80,7 @@ export interface Ad {
   overheats: boolean;
   repairs: string[];
   images: string[];
+  simulator360?: Car360SimulationData;
   wilaya: string;
   isVerified?: boolean;
   template?: string;

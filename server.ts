@@ -5,6 +5,8 @@ import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
 import * as dotenv from "dotenv";
 import inspectCarPhotosHandler from "./api/gemini/inspect-car-photos";
+import car360IdentityHandler from "./api/gemini/car-360-identity";
+import car360AngleHandler from "./api/gemini/car-360-angle";
 
 dotenv.config();
 
@@ -198,6 +200,15 @@ ${userMessage}
   // API Route for Deep Forensic Visual Inspection of Car & Engine Photos (per-image independent + strict coordinates)
   app.post("/api/gemini/inspect-car-photos", async (req, res) => {
     return inspectCarPhotosHandler(req, res);
+  });
+
+  // API Routes for AI 360° Car Simulator (Identity Extraction + Gemini Image Generation per angle)
+  app.post("/api/gemini/car-360-identity", async (req, res) => {
+    return car360IdentityHandler(req, res);
+  });
+
+  app.post("/api/gemini/car-360-angle", async (req, res) => {
+    return car360AngleHandler(req, res);
   });
 
   // API Route for Freeform AI Expert Chat
