@@ -12,6 +12,8 @@ import {
   Trash2,
   ShieldCheck,
   Eye,
+  Video,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '../lib/utils';
@@ -25,6 +27,7 @@ import {
   CAR_360_ANGLES,
   base64ToFile,
   compressImageFileToDataUrl,
+  extractFramesFromVideoFile,
 } from '../utils/car360Utils';
 
 interface Car360GeneratorStudioModalProps {
@@ -57,7 +60,12 @@ export default function Car360GeneratorStudioModal({
   onSavedSimulation,
   onOpenViewer,
 }: Car360GeneratorStudioModalProps) {
+  const [studioMode, setStudioMode] = useState<'ai_generate' | 'free_vision'>('ai_generate');
   const [refPhotos, setRefPhotos] = useState<RefPhotoItem[]>([]);
+  const [walkaroundFrames, setWalkaroundFrames] = useState<RefPhotoItem[]>([]);
+  const [extractingVideo, setExtractingVideo] = useState(false);
+  const [classifyingFrames, setClassifyingFrames] = useState(false);
+
   const [extractingIdentity, setExtractingIdentity] = useState(false);
   const [generatingAngles, setGeneratingAngles] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -69,6 +77,8 @@ export default function Car360GeneratorStudioModal({
   const [fatalError, setFatalError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const walkPhotosInputRef = useRef<HTMLInputElement>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
   const cancelRef = useRef(false);
 
   useEffect(() => {
@@ -79,11 +89,12 @@ export default function Car360GeneratorStudioModal({
     cancelRef.current = false;
     setFatalError(null);
 
-    const seed = (initialImages || [])
-      .filter((u) => Boolean(u && u.trim()))
-      .slice(0, 5)
-      .map((src, i) => ({ id: `seed_${i}`, src }));
+    const cleanInitial = (initialImages || []).filter((u) => Boolean(u && u.trim()));
+    const seed = cleanInitial.slice(0, 5).map((src, i) => ({ id: `seed_${i}`, src }));
     setRefPhotos(seed);
+    setWalkaroundFrames(
+      cleanInitial.slice(0, 12).map((src, i) => ({ id: `walk_seed_${i}`, src }))
+    );
 
     if (existingSimulation?.identity) {
       setIdentity(existingSimulation.identity);
@@ -92,6 +103,9 @@ export default function Car360GeneratorStudioModal({
         map[a.angleDeg] = a;
       }
       setAngleFrames(map);
+      if (existingSimulation.angles?.every((a) => a.modelUsed === 'gemini-vision-walkaround')) {
+        setStudioMode('free_vision');
+      }
     } else {
       setIdentity(null);
       setAngleFrames({});
@@ -135,6 +149,137 @@ export default function Car360GeneratorStudioModal({
 
   const removeRefPhoto = (idx: number) => {
     setRefPhotos((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleVideoSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setFatalError(null);
+    setExtractingVideo(true);
+    try {
+      const frames = await extractFramesFromVideoFile(file, 10, 760, 0.72);
+      setWalkaroundFrames(
+        frames.map((src, i) => ({ id: `vframe_${Date.now()}_${i}`, src, isUploadedFile: true }))
+      );
+      toast.success(`تم استخراج ${frames.length} لقطة من الفيديو بنجاح! اضغط الآن على فرز الزوايا.`);
+    } catch (err: any) {
+      toast.error(err?.message || 'تعذر استخراج اللقطات من الفيديو.');
+    } finally {
+      setExtractingVideo(false);
+    }
+  };
+
+  const handleAddWalkaroundPhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    e.target.value = '';
+    if (!files || files.length === 0) return;
+
+    const slots = 12 - walkaroundFrames.length;
+    if (slots <= 0) {
+      toast.error('الحد الأقصى للقطات هو 12 لقطة');
+      return;
+    }
+    const picked = Array.from(files).slice(0, slots);
+    const added: RefPhotoItem[] = [];
+    for (let i = 0; i < picked.length; i++) {
+      try {
+        const dataUrl = await compressImageFileToDataUrl(picked[i], 760, 0.75);
+        added.push({
+          id: `wup_${Date.now()}_${i}`,
+          src: dataUrl,
+          isUploadedFile: true,
+        });
+      } catch {
+        toast.error(`تعذر قراءة الصورة ${picked[i].name}`);
+      }
+    }
+    if (added.length > 0) {
+      setWalkaroundFrames((prev) => [...prev, ...added].slice(0, 12));
+    }
+  };
+
+  const handleRunFreeVisionSort = async () => {
+    if (walkaroundFrames.length === 0) {
+      toast.error('يرجى رفع فيديو دائري حول السيارة أو 4 إلى 8 صور حقيقية أولاً.');
+      return;
+    }
+    setFatalError(null);
+    setAngleErrors({});
+    setClassifyingFrames(true);
+    try {
+      const res = await fetch('/api/gemini/car-360-classify-frames', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          frames: walkaroundFrames.map((f) => f.src),
+          adContext: adContext || {},
+        }),
+      });
+      const data = await parseJsonSafe(res);
+      const extracted: Car360Identity = data.identity;
+      setIdentity(extracted);
+
+      const selectedList: Array<{
+        angleDeg: (typeof CAR_360_ANGLES)[number]['angleDeg'];
+        labelAr: string;
+        frameIndex: number;
+        confidence: number;
+      }> = data.selectedAngles || [];
+
+      const builtFrames: Record<number, Car360AngleFrame> = {};
+      const storedRefs: string[] = [];
+
+      for (const item of selectedList) {
+        const srcItem = walkaroundFrames[item.frameIndex];
+        if (!srcItem) continue;
+        let finalUrl = srcItem.src;
+        if (!finalUrl.startsWith('http')) {
+          finalUrl = await uploadToCloudinary(
+            base64ToFile(finalUrl, 'image/jpeg', `car_360_real_${item.angleDeg}.jpg`)
+          );
+        }
+        storedRefs.push(finalUrl);
+        builtFrames[item.angleDeg] = {
+          angleDeg: item.angleDeg,
+          labelAr: item.labelAr,
+          imageUrl: finalUrl,
+          isConfirmedAngle: true,
+          isApproximate: false,
+          confidence: item.confidence || 90,
+          mismatchNote: '',
+          modelUsed: 'gemini-vision-walkaround',
+        };
+      }
+
+      const orderedAngles = CAR_360_ANGLES.map((s) => builtFrames[s.angleDeg]).filter(Boolean);
+      if (orderedAngles.length === 0) {
+        throw new Error('لم يتم رصد زوايا خارجية كافية للسيارة.');
+      }
+
+      setAngleFrames(builtFrames);
+      setClassifyingFrames(false);
+
+      const simData: Car360SimulationData = {
+        identity: extracted,
+        sourceReferenceImages: storedRefs,
+        angles: orderedAngles,
+        createdAt: new Date().toISOString(),
+        disclaimer:
+          'لقطات حقيقية للسيارة مرتّبة بالزوايا عبر Gemini Vision (وضع التدوير المجاني) اعتماداً على صور أو فيديو البائع.',
+      };
+
+      setSaving(true);
+      await onSavedSimulation(simData);
+      setSaving(false);
+      toast.success(`تم فرز وحفظ ${orderedAngles.length} زاوية حقيقية في عرض 360° بنجاح!`);
+    } catch (err: any) {
+      setClassifyingFrames(false);
+      setSaving(false);
+      const msg = err?.message || 'تعذر فرز اللقطات حالياً.';
+      setFatalError(msg);
+      toast.error(msg);
+    }
   };
 
   const parseJsonSafe = async (res: Response) => {
@@ -375,136 +520,289 @@ export default function Car360GeneratorStudioModal({
           </button>
         </div>
 
+        {/* Mode Switcher: AI Image Generation (Paid Key) vs 100% Free Gemini Vision Walkaround */}
+        <div className="px-4 sm:px-6 pt-3 pb-2 border-b border-white/10 bg-black/40 flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={extractingIdentity || generatingAngles || classifyingFrames || extractingVideo}
+            onClick={() => {
+              setStudioMode('ai_generate');
+              setFatalError(null);
+            }}
+            className={cn(
+              'px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 border transition-all',
+              studioMode === 'ai_generate'
+                ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow'
+                : 'bg-white/5 text-white/70 border-white/10 hover:text-white'
+            )}
+          >
+            <Sparkles size={14} />
+            <span>توليد AI بالصور (يتطلب مفتاح بفوترة)</span>
+          </button>
+          <button
+            type="button"
+            disabled={extractingIdentity || generatingAngles || classifyingFrames || extractingVideo}
+            onClick={() => {
+              setStudioMode('free_vision');
+              setFatalError(null);
+            }}
+            className={cn(
+              'px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 border transition-all',
+              studioMode === 'free_vision'
+                ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow'
+                : 'bg-white/5 text-white/70 border-white/10 hover:text-white'
+            )}
+          >
+            <Video size={14} />
+            <span>تدوير 360° من فيديو أو صور حقيقية (مجاني 100%)</span>
+          </button>
+        </div>
+
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
-          {/* 1. Reference Photos (Up to 5) */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-black text-white flex items-center gap-2">
-                <Camera size={16} className="text-emerald-400" />
-                <span>1. الصور المرجعية الحقيقية للسيارة ({refPhotos.length} / 5)</span>
-              </h3>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                multiple
-                onChange={handleAddPhotos}
-                className="hidden"
-              />
-              {refPhotos.length < 5 && (
-                <button
-                  type="button"
-                  disabled={extractingIdentity || generatingAngles}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-black text-cyan-300 flex items-center gap-1.5 disabled:opacity-40"
-                >
-                  <Upload size={14} />
-                  <span>إضافة صورة حقيقية</span>
-                </button>
-              )}
-            </div>
-
-            <div className="grid grid-cols-5 gap-2.5">
-              {[0, 1, 2, 3, 4].map((slot) => {
-                const item = refPhotos[slot];
-                return item ? (
-                  <div key={item.id} className="relative aspect-square rounded-2xl overflow-hidden border border-white/15 bg-black">
-                    <img src={item.src} alt={`مرجع ${slot + 1}`} className="w-full h-full object-cover" />
-                    {!extractingIdentity && !generatingAngles && (
-                      <button
-                        type="button"
-                        onClick={() => removeRefPhoto(slot)}
-                        className="absolute top-1 right-1 w-6 h-6 rounded-full bg-rose-600 text-white flex items-center justify-center shadow"
-                        title="إزالة"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    )}
-                    <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-black text-white">
-                      {slot + 1}
-                    </span>
-                  </div>
-                ) : (
-                  <button
-                    key={slot}
-                    type="button"
-                    disabled={extractingIdentity || generatingAngles}
-                    onClick={() => fileInputRef.current?.click()}
-                    className="aspect-square rounded-2xl border-2 border-dashed border-white/15 hover:border-emerald-400/50 bg-white/[0.02] flex flex-col items-center justify-center gap-1 text-white/40 hover:text-emerald-300 transition-colors"
-                  >
-                    <Camera size={18} />
-                    <span className="text-[10px] font-bold">صورة {slot + 1}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Primary Action & Live Progress */}
-          <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-0.5">
-                <p className="text-xs sm:text-sm font-black text-white">
-                  توليد وحفظ تجربة 360° مرة واحدة للإعلان
-                </p>
-                <p className="text-[11px] text-white/65">
-                  تُحفظ الزوايا الثمانية في السحابة وتُعاد استخدامها لكل الزوار بدون استهلاك API متكرر.
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={refPhotos.length === 0 || extractingIdentity || generatingAngles || saving}
-                onClick={handleStartFullGeneration}
-                className="px-5 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-2 shadow-lg shadow-emerald-500/20 disabled:opacity-50"
-              >
-                {extractingIdentity || generatingAngles || saving ? (
-                  <Loader2 size={17} className="animate-spin" />
-                ) : (
-                  <Sparkles size={17} />
-                )}
-                <span>
-                  {extractingIdentity
-                    ? 'جاري استخراج هوية السيارة...'
-                    : generatingAngles
-                      ? `جاري توليد الزوايا (${completedCount}/8)...`
-                      : saving
-                        ? 'جاري الحفظ...'
-                        : completedCount > 0
-                          ? 'إعادة توليد 8 زوايا'
-                          : 'ابدأ استخراج الهوية وتوليد 360°'}
-                </span>
-              </button>
-            </div>
-
-            {(extractingIdentity || generatingAngles || completedCount > 0) && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs font-bold">
-                  <span className="text-emerald-300">
-                    {extractingIdentity
-                      ? 'الخطوة 1: تحليل الصور الخمس واستخراج الهوية البصرية...'
-                      : currentGeneratingDeg !== null
-                        ? `الخطوة 2: توليد زاوية ${currentGeneratingDeg}° عبر Gemini Image Generation...`
-                        : `اكتمل ${completedCount} من 8 زوايا`}
-                  </span>
-                  <span className="text-white">{progressPct}%</span>
-                </div>
-                <div className="h-2.5 rounded-full bg-black/50 overflow-hidden border border-white/10">
-                  <div
-                    className="h-full bg-gradient-to-l from-emerald-400 to-cyan-400 transition-all duration-300"
-                    style={{ width: `${extractingIdentity ? 10 : progressPct}%` }}
+          {studioMode === 'ai_generate' ? (
+            <>
+              {/* 1. Reference Photos (Up to 5) */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-black text-white flex items-center gap-2">
+                    <Camera size={16} className="text-emerald-400" />
+                    <span>1. الصور المرجعية الحقيقية للسيارة ({refPhotos.length} / 5)</span>
+                  </h3>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    onChange={handleAddPhotos}
+                    className="hidden"
                   />
+                  {refPhotos.length < 5 && (
+                    <button
+                      type="button"
+                      disabled={extractingIdentity || generatingAngles}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-black text-cyan-300 flex items-center gap-1.5 disabled:opacity-40"
+                    >
+                      <Upload size={14} />
+                      <span>إضافة صورة حقيقية</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-5 gap-2.5">
+                  {[0, 1, 2, 3, 4].map((slot) => {
+                    const item = refPhotos[slot];
+                    return item ? (
+                      <div key={item.id} className="relative aspect-square rounded-2xl overflow-hidden border border-white/15 bg-black">
+                        <img src={item.src} alt={`مرجع ${slot + 1}`} className="w-full h-full object-cover" />
+                        {!extractingIdentity && !generatingAngles && (
+                          <button
+                            type="button"
+                            onClick={() => removeRefPhoto(slot)}
+                            className="absolute top-1 right-1 w-6 h-6 rounded-full bg-rose-600 text-white flex items-center justify-center shadow"
+                            title="إزالة"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                        <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-black text-white">
+                          {slot + 1}
+                        </span>
+                      </div>
+                    ) : (
+                      <button
+                        key={slot}
+                        type="button"
+                        disabled={extractingIdentity || generatingAngles}
+                        onClick={() => fileInputRef.current?.click()}
+                        className="aspect-square rounded-2xl border-2 border-dashed border-white/15 hover:border-emerald-400/50 bg-white/[0.02] flex flex-col items-center justify-center gap-1 text-white/40 hover:text-emerald-300 transition-colors"
+                      >
+                        <Camera size={18} />
+                        <span className="text-[10px] font-bold">صورة {slot + 1}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
-            )}
 
-            {fatalError && (
-              <div className="rounded-xl bg-rose-950/60 border border-rose-500/40 p-3 text-xs text-rose-200 flex items-start gap-2">
-                <AlertTriangle size={16} className="text-rose-400 shrink-0 mt-0.5" />
-                <span>{fatalError}</span>
+              {/* Primary Action & Live Progress */}
+              <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <p className="text-xs sm:text-sm font-black text-white">
+                      توليد وحفظ تجربة 360° مرة واحدة للإعلان
+                    </p>
+                    <p className="text-[11px] text-white/65">
+                      تُحفظ الزوايا الثمانية في السحابة وتُعاد استخدامها لكل الزوار بدون استهلاك API متكرر.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={refPhotos.length === 0 || extractingIdentity || generatingAngles || saving}
+                    onClick={handleStartFullGeneration}
+                    className="px-5 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-2 shadow-lg shadow-emerald-500/20 disabled:opacity-50"
+                  >
+                    {extractingIdentity || generatingAngles || saving ? (
+                      <Loader2 size={17} className="animate-spin" />
+                    ) : (
+                      <Sparkles size={17} />
+                    )}
+                    <span>
+                      {extractingIdentity
+                        ? 'جاري استخراج هوية السيارة...'
+                        : generatingAngles
+                          ? `جاري توليد الزوايا (${completedCount}/8)...`
+                          : saving
+                            ? 'جاري الحفظ...'
+                            : completedCount > 0
+                              ? 'إعادة توليد 8 زوايا'
+                              : 'ابدأ استخراج الهوية وتوليد 360°'}
+                    </span>
+                  </button>
+                </div>
+
+                {(extractingIdentity || generatingAngles || completedCount > 0) && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs font-bold">
+                      <span className="text-emerald-300">
+                        {extractingIdentity
+                          ? 'الخطوة 1: تحليل الصور الخمس واستخراج الهوية البصرية...'
+                          : currentGeneratingDeg !== null
+                            ? `الخطوة 2: توليد زاوية ${currentGeneratingDeg}° عبر Gemini Image Generation...`
+                            : `اكتمل ${completedCount} من 8 زوايا`}
+                      </span>
+                      <span className="text-white">{progressPct}%</span>
+                    </div>
+                    <div className="h-2.5 rounded-full bg-black/50 overflow-hidden border border-white/10">
+                      <div
+                        className="h-full bg-gradient-to-l from-emerald-400 to-cyan-400 transition-all duration-300"
+                        style={{ width: `${extractingIdentity ? 10 : progressPct}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {fatalError && (
+                  <div className="rounded-xl bg-rose-950/60 border border-rose-500/40 p-3 text-xs text-rose-200 space-y-2.5">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle size={16} className="text-rose-400 shrink-0 mt-0.5" />
+                      <span>{fatalError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStudioMode('free_vision');
+                        setFatalError(null);
+                      }}
+                      className="w-full py-2.5 px-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <ArrowLeftRight size={15} />
+                      <span>الحل المجاني الآن: أنشئ 360° من فيديو حول السيارة أو 8 صور حقيقية (بدون فوترة)</span>
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            </>
+          ) : (
+            <>
+              {/* Free Gemini Vision Walkaround / Real Photos Mode */}
+              <div className="rounded-2xl border border-cyan-500/35 bg-cyan-500/10 p-4 space-y-3">
+                <div className="space-y-1">
+                  <h3 className="text-sm font-black text-white flex items-center gap-2">
+                    <Video size={17} className="text-cyan-400" />
+                    <span>تدوير 360° مجاني 100% عبر Gemini Vision (بدون حاجة لفوترة)</span>
+                  </h3>
+                  <p className="text-xs text-white/75 leading-relaxed">
+                    صوّر فيديو قصير (10–20 ثانية) وأنت تدور حول السيارة أو ارفع حتى 12 صورة حقيقية من عدة جهات؛ يقوم Gemini Vision بفرز كل لقطة تلقائياً حسب زاويتها (0° إلى 315°) وبناء عرض 360° تفاعلي حقيقي!
+                  </p>
+                </div>
+
+                <input
+                  ref={videoInputRef}
+                  type="file"
+                  accept="video/*"
+                  onChange={handleVideoSelected}
+                  className="hidden"
+                />
+                <input
+                  ref={walkPhotosInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  onChange={handleAddWalkaroundPhotos}
+                  className="hidden"
+                />
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={extractingVideo || classifyingFrames || saving}
+                    onClick={() => videoInputRef.current?.click()}
+                    className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs flex items-center gap-2 disabled:opacity-50"
+                  >
+                    {extractingVideo ? <Loader2 size={15} className="animate-spin" /> : <Video size={15} />}
+                    <span>{extractingVideo ? 'جاري استخراج اللقطات من الفيديو...' : 'اختر فيديو حول السيارة'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={extractingVideo || classifyingFrames || saving || walkaroundFrames.length >= 12}
+                    onClick={() => walkPhotosInputRef.current?.click()}
+                    className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-black text-xs flex items-center gap-2 disabled:opacity-40"
+                  >
+                    <Upload size={15} />
+                    <span>إضافة صور حقيقية ({walkaroundFrames.length}/12)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={walkaroundFrames.length === 0 || extractingVideo || classifyingFrames || saving}
+                    onClick={handleRunFreeVisionSort}
+                    className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-black text-xs flex items-center gap-2 shadow-lg disabled:opacity-50"
+                  >
+                    {classifyingFrames || saving ? <Loader2 size={15} className="animate-spin" /> : <Compass size={15} />}
+                    <span>
+                      {classifyingFrames
+                        ? 'جاري فرز الزوايا بـ Gemini Vision...'
+                        : saving
+                          ? 'جاري الحفظ...'
+                          : 'فرز وحفظ 360° الآن (مجاني)'}
+                    </span>
+                  </button>
+                </div>
+
+                {walkaroundFrames.length > 0 && (
+                  <div className="grid grid-cols-4 sm:grid-cols-6 gap-2 pt-1">
+                    {walkaroundFrames.map((item, idx) => (
+                      <div key={item.id} className="relative aspect-[4/3] rounded-xl overflow-hidden border border-white/15 bg-black">
+                        <img src={item.src} alt={`لقطة ${idx + 1}`} className="w-full h-full object-cover" />
+                        {!classifyingFrames && !saving && (
+                          <button
+                            type="button"
+                            onClick={() => setWalkaroundFrames((prev) => prev.filter((_, i) => i !== idx))}
+                            className="absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center"
+                          >
+                            <Trash2 size={10} />
+                          </button>
+                        )}
+                        <span className="absolute bottom-1 right-1 px-1 rounded bg-black/75 text-[9px] font-black text-white">
+                          #{idx + 1}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {fatalError && (
+                  <div className="rounded-xl bg-rose-950/60 border border-rose-500/40 p-3 text-xs text-rose-200 flex items-start gap-2">
+                    <AlertTriangle size={16} className="text-rose-400 shrink-0 mt-0.5" />
+                    <span>{fatalError}</span>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
 
           {/* 2. Extracted Vehicle Identity Card */}
           {identity && (

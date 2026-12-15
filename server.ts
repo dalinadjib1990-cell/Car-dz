@@ -7,6 +7,7 @@ import * as dotenv from "dotenv";
 import inspectCarPhotosHandler from "./api/gemini/inspect-car-photos";
 import car360IdentityHandler from "./api/gemini/car-360-identity";
 import car360AngleHandler from "./api/gemini/car-360-angle";
+import car360ClassifyFramesHandler from "./api/gemini/car-360-classify-frames";
 
 dotenv.config();
 
@@ -209,6 +210,10 @@ ${userMessage}
 
   app.post("/api/gemini/car-360-angle", async (req, res) => {
     return car360AngleHandler(req, res);
+  });
+
+  app.post("/api/gemini/car-360-classify-frames", async (req, res) => {
+    return car360ClassifyFramesHandler(req, res);
   });
 
   // API Route for Freeform AI Expert Chat

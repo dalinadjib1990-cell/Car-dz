@@ -68,6 +68,8 @@ export default function Car360ViewerModal({
   });
 
   const angles: Car360AngleFrame[] = simulation?.angles || [];
+  const isRealWalkaround =
+    angles.length > 0 && angles.every((a) => a.modelUsed === 'gemini-vision-walkaround');
 
   useEffect(() => {
     if (!isOpen) {
@@ -251,15 +253,24 @@ export default function Car360ViewerModal({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm sm:text-base font-black text-white truncate">
-                  AI 360° Car Simulator {carTitle ? `— ${carTitle}` : ''}
+                  {isRealWalkaround ? '360° Real Car Tour' : 'AI 360° Car Simulator'} {carTitle ? `— ${carTitle}` : ''}
                 </h2>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500/20 text-amber-300 border border-amber-400/40 inline-flex items-center gap-1 shrink-0">
+                <span
+                  className={cn(
+                    'px-2 py-0.5 rounded-full text-[10px] font-black border inline-flex items-center gap-1 shrink-0',
+                    isRealWalkaround
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+                      : 'bg-amber-500/20 text-amber-300 border-amber-400/40'
+                  )}
+                >
                   <Sparkles size={10} />
-                  <span>AI Visual Simulation</span>
+                  <span>{isRealWalkaround ? 'Real 360° • Gemini Vision' : 'AI Visual Simulation'}</span>
                 </span>
               </div>
               <p className="text-[11px] text-white/60 truncate">
-                اسحب يميناً أو يساراً للتدوير • محاكاة بصرية بالذكاء الاصطناعي وليست بديلاً عن الصور الأصلية
+                {isRealWalkaround
+                  ? 'اسحب يميناً أو يساراً للتدوير • لقطات حقيقية للسيارة مرتّبة بالذكاء الاصطناعي'
+                  : 'اسحب يميناً أو يساراً للتدوير • محاكاة بصرية بالذكاء الاصطناعي وليست بديلاً عن الصور الأصلية'}
               </p>
             </div>
           </div>
@@ -390,7 +401,12 @@ export default function Car360ViewerModal({
                       <span>زاوية المشاهدة: {activeFrame.angleDeg}° — {activeFrame.labelAr}</span>
                     </span>
 
-                    {activeFrame.isApproximate || !activeFrame.isConfirmedAngle ? (
+                    {activeFrame.modelUsed === 'gemini-vision-walkaround' ? (
+                      <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 backdrop-blur-md border border-emerald-400/40 text-[11px] font-black text-emerald-300 flex items-center gap-1">
+                        <CheckCircle2 size={12} />
+                        <span>لقطة حقيقية للسيارة ({activeFrame.confidence}%)</span>
+                      </span>
+                    ) : activeFrame.isApproximate || !activeFrame.isConfirmedAngle ? (
                       <span className="px-2.5 py-1 rounded-full bg-amber-500/20 backdrop-blur-md border border-amber-400/45 text-[11px] font-black text-amber-300 flex items-center gap-1">
                         <AlertTriangle size={12} />
                         <span>زاوية مولدة تقريبياً</span>
@@ -404,9 +420,9 @@ export default function Car360ViewerModal({
                   </div>
                 )}
 
-                {/* Top-left Permanent AI Simulation Tag */}
+                {/* Top-left Permanent AI Simulation / Real Tour Tag */}
                 <div className="absolute top-3 left-3 z-20 px-2.5 py-1 rounded-full bg-black/75 border border-white/15 text-[10px] font-black text-white/85">
-                  AI Visual Simulation
+                  {isRealWalkaround ? 'Real Photos • Gemini Vision' : 'AI Visual Simulation'}
                 </div>
 
                 {/* Bottom Touch Drag Hint */}

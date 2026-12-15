@@ -98,3 +98,100 @@ export function compressImageFileToDataUrl(file: File, maxDim = 960, quality = 0
     img.src = objectUrl;
   });
 }
+
+/**
+ * Extracts evenly-spaced compressed JPEG DataURL frames from a walk-around car video locally in the browser.
+ */
+export function extractFramesFromVideoFile(
+  file: File,
+  targetFrames = 10,
+  maxDim = 760,
+  quality = 0.72
+): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const videoUrl = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    video.preload = 'auto';
+    video.muted = true;
+    video.playsInline = true;
+    video.src = videoUrl;
+
+    const cleanup = () => {
+      try {
+        URL.revokeObjectURL(videoUrl);
+      } catch {
+        // ignore
+      }
+    };
+
+    video.onerror = () => {
+      cleanup();
+      reject(new Error('تعذر قراءة ملف الفيديو على هذا المتصفح.'));
+    };
+
+    video.onloadedmetadata = async () => {
+      try {
+        const duration = Number(video.duration);
+        if (!Number.isFinite(duration) || duration <= 0.2) {
+          cleanup();
+          reject(new Error('مدة الفيديو قصيرة جداً أو غير صالحة.'));
+          return;
+        }
+
+        const vw = video.videoWidth || 720;
+        const vh = video.videoHeight || 540;
+        const ratio = Math.min(1, maxDim / Math.max(vw, vh));
+        const cw = Math.max(160, Math.round(vw * ratio));
+        const ch = Math.max(120, Math.round(vh * ratio));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          cleanup();
+          reject(new Error('Canvas unavailable'));
+          return;
+        }
+
+        const count = Math.max(4, Math.min(12, targetFrames));
+        const frames: string[] = [];
+        const startT = Math.min(0.15, duration * 0.04);
+        const endT = Math.max(startT + 0.1, duration - Math.min(0.15, duration * 0.04));
+
+        for (let i = 0; i < count; i++) {
+          const t = count === 1 ? startT : startT + ((endT - startT) * i) / (count - 1);
+          await new Promise<void>((resSeek, rejSeek) => {
+            const onSeeked = () => {
+              video.removeEventListener('seeked', onSeeked);
+              resSeek();
+            };
+            const timer = window.setTimeout(() => {
+              video.removeEventListener('seeked', onSeeked);
+              resSeek();
+            }, 2500);
+            video.addEventListener('seeked', () => {
+              window.clearTimeout(timer);
+              onSeeked();
+            }, { once: true });
+            try {
+              video.currentTime = t;
+            } catch (e) {
+              window.clearTimeout(timer);
+              rejSeek(e);
+            }
+          });
+          ctx.drawImage(video, 0, 0, cw, ch);
+          frames.push(canvas.toDataURL('image/jpeg', quality));
+        }
+
+        cleanup();
+        resolve(frames);
+      } catch (err) {
+        cleanup();
+        reject(err);
+      }
+    };
+  });
+}
+

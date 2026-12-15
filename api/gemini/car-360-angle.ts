@@ -215,7 +215,7 @@ CRITICAL CONSISTENCY RULES:
       ...(prevPart ? [{ inlineData: { data: prevPart.data, mimeType: prevPart.mimeType } }] : []),
     ];
 
-    const orderedKeys = keys.slice(0, 15);
+    const orderedKeys = keys;
     const imageModelsToTry = [
       "gemini-2.5-flash-image",
       "gemini-3.1-flash-image",
@@ -234,16 +234,17 @@ CRITICAL CONSISTENCY RULES:
     let regionBlockedCount = 0;
     let keysTried = 0;
 
-    outer: for (let i = 0; i < orderedKeys.length; i++) {
-      keysTried++;
+    const tryKeyForImage = async (apiKey: string, keyIdx: number) => {
       let thisKeySawQuota = false;
       let thisKeyFreeTierZero = false;
       let thisKeyInvalid = false;
+      let thisKeyRegionBlocked = false;
+      let keyLastErr: any = null;
 
       for (const modelName of imageModelsToTry) {
         try {
           const ai = new GoogleGenAI({
-            apiKey: orderedKeys[i],
+            apiKey,
             httpOptions: { headers: { "User-Agent": "aistudio-build" } },
           });
 
@@ -258,16 +259,18 @@ CRITICAL CONSISTENCY RULES:
           const parts = response.candidates?.[0]?.content?.parts || [];
           const imgPart = parts.find((p: any) => p.inlineData?.data);
           if (imgPart?.inlineData?.data) {
-            generatedBase64 = imgPart.inlineData.data;
-            generatedMime = imgPart.inlineData.mimeType || "image/jpeg";
-            modelUsed = modelName;
-            workingKey = orderedKeys[i];
-            break outer;
+            return {
+              ok: true as const,
+              data: imgPart.inlineData.data,
+              mimeType: imgPart.inlineData.mimeType || "image/jpeg",
+              modelUsed: modelName,
+              apiKey,
+            };
           }
         } catch (err: any) {
-          lastError = err;
+          keyLastErr = err;
           const msg = String(err?.message || "");
-          console.error(`car-360-angle error (angle ${angleDeg}, key ${i + 1}/${orderedKeys.length}, model ${modelName}):`, msg);
+          console.error(`car-360-angle error (angle ${angleDeg}, key ${keyIdx + 1}/${orderedKeys.length}, model ${modelName}):`, msg);
 
           const isFreeTierZero =
             (msg.includes("limit: 0") || msg.includes("limit:0")) &&
@@ -275,14 +278,13 @@ CRITICAL CONSISTENCY RULES:
 
           if (isFreeTierZero) {
             thisKeyFreeTierZero = true;
-            // All *-image models share limit: 0 on a Free Tier key; skip straight to the next key
             break;
           }
 
           if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || /quota/i.test(msg)) {
             thisKeySawQuota = true;
           } else if (msg.includes("FAILED_PRECONDITION") || msg.includes("not available in your country")) {
-            regionBlockedCount++;
+            thisKeyRegionBlocked = true;
             break;
           } else if (
             msg.includes("API_KEY_INVALID") ||
@@ -296,13 +298,40 @@ CRITICAL CONSISTENCY RULES:
         }
       }
 
-      if (thisKeyFreeTierZero) {
-        freeTierZeroKeys++;
-      } else if (thisKeySawQuota) {
-        rateLimitedKeys++;
-      } else if (thisKeyInvalid) {
-        invalidKeys++;
+      return {
+        ok: false as const,
+        thisKeySawQuota,
+        thisKeyFreeTierZero,
+        thisKeyInvalid,
+        thisKeyRegionBlocked,
+        keyLastErr,
+      };
+    };
+
+    const KEY_BATCH_SIZE = 6;
+    for (let start = 0; start < orderedKeys.length; start += KEY_BATCH_SIZE) {
+      const batch = orderedKeys.slice(start, start + KEY_BATCH_SIZE);
+      const outcomes = await Promise.all(
+        batch.map((k, offset) => tryKeyForImage(k, start + offset))
+      );
+
+      for (const out of outcomes) {
+        keysTried++;
+        if (out.ok) {
+          generatedBase64 = out.data;
+          generatedMime = out.mimeType;
+          modelUsed = out.modelUsed;
+          workingKey = out.apiKey;
+          break;
+        }
+        if (out.keyLastErr) lastError = out.keyLastErr;
+        if (out.thisKeyFreeTierZero) freeTierZeroKeys++;
+        else if (out.thisKeySawQuota) rateLimitedKeys++;
+        else if (out.thisKeyInvalid) invalidKeys++;
+        if (out.thisKeyRegionBlocked) regionBlockedCount++;
       }
+
+      if (generatedBase64) break;
     }
 
     if (!generatedBase64) {
