@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { CarFront, X, Bot, Send, Loader2, Sparkles } from 'lucide-react';
+import { CarFront, X, Bot, Send, Loader2, Sparkles, Scan } from 'lucide-react';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { useAuth } from '../hooks/useAuth';
@@ -8,6 +8,7 @@ import { useLocation } from 'react-router-dom';
 import { cn } from '../lib/utils';
 import { Chat } from '../types';
 import Messages from '../pages/Messages';
+import ExpertPhotoInspectorModal from './ExpertPhotoInspectorModal';
 import Markdown from 'react-markdown';
 import rehypeRaw from 'rehype-raw';
 import { toast } from 'sonner';
@@ -35,6 +36,7 @@ export default function FloatingChatBubble() {
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'messages' | 'ai'>('messages');
   const [targetChatId, setTargetChatId] = useState<string | null>(null);
+  const [showPhotoInspector, setShowPhotoInspector] = useState(false);
 
   // AI Chat state
   const [aiInput, setAiInput] = useState('');
@@ -312,6 +314,14 @@ export default function FloatingChatBubble() {
 
                   {/* Quick Suggestions Chips */}
                   <div className="px-4 py-2 border-t border-white/5 bg-black/40 flex gap-2 overflow-x-auto no-scrollbar shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowPhotoInspector(true)}
+                      className="text-[11px] font-black px-3 py-1.5 rounded-full bg-gradient-to-r from-cyan-600 to-indigo-600 text-white border border-cyan-300/40 hover:opacity-95 transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 shadow-md shadow-cyan-500/20"
+                    >
+                      <Scan size={13} />
+                      <span>فحص صور سيارة ومحرك بالإطارات</span>
+                    </button>
                     {quickPrompts.map((prompt, idx) => (
                       <button
                         key={idx}
@@ -384,6 +394,11 @@ export default function FloatingChatBubble() {
           </motion.div>
         )}
       </div>
+      <ExpertPhotoInspectorModal
+        isOpen={showPhotoInspector}
+        onClose={() => setShowPhotoInspector(false)}
+        autoRunOnOpen={false}
+      />
     </>
   );
 }

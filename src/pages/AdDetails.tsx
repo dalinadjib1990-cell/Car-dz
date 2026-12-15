@@ -9,7 +9,7 @@ import {
   MapPin, Calendar, Gauge, CheckCircle2, Phone, MessageSquare, 
   Share2, Heart, ChevronLeft, ChevronRight, User, Star, ShieldCheck,
   Zap, Info, Trash2, Edit2, Activity, X, Search, Droplets, CheckCircle,
-  AlertTriangle, Thermometer, Bot, Loader2, LineChart as LineChartIcon
+  AlertTriangle, Thermometer, Bot, Loader2, LineChart as LineChartIcon, Scan
 } from 'lucide-react';
 import { cn, generateId } from '../lib/utils';
 import { toast } from 'sonner';
@@ -18,6 +18,7 @@ import {
   Radar, RadarChart, PolarGrid, PolarAngleAxis, ResponsiveContainer, Tooltip
 } from 'recharts';
 import MarketAnalysisPopup from '../components/MarketAnalysisPopup';
+import ExpertPhotoInspectorModal from '../components/ExpertPhotoInspectorModal';
 import Markdown from 'react-markdown';
 import rehypeRaw from 'rehype-raw';
 import { autoDeleteChatsForAd } from '../services/chatService';
@@ -47,6 +48,7 @@ export default function AdDetails() {
   const [editCommentText, setEditCommentText] = useState('');
   const [showZoom, setShowZoom] = useState(false);
   const [showMarketAnalysis, setShowMarketAnalysis] = useState(false);
+  const [showPhotoInspector, setShowPhotoInspector] = useState(false);
   const [assessingCar, setAssessingCar] = useState(false);
   const [aiAssessmentResult, setAiAssessmentResult] = useState<string | null>(null);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -503,6 +505,17 @@ export default function AdDetails() {
                     <div className="absolute top-4 right-4 z-10 px-3.5 py-1.5 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-xs font-black text-white">
                       صور السيارة • {safeIndex + 1} / {galleryImages.length}
                     </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowPhotoInspector(true);
+                      }}
+                      className="absolute top-4 left-4 z-10 px-3.5 py-1.5 rounded-full bg-cyan-600/90 hover:bg-cyan-500 backdrop-blur-md border border-cyan-300/40 text-xs font-black text-white flex items-center gap-1.5 shadow-lg shadow-cyan-500/25 transition-all"
+                    >
+                      <Scan size={14} />
+                      <span>فحص الصور بالإطارات</span>
+                    </button>
                     <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
                       <div className="bg-white/10 backdrop-blur-md p-4 rounded-full border border-white/20">
                         <Search className="text-white" size={24} />
@@ -996,6 +1009,14 @@ export default function AdDetails() {
                 تقييم الخبير الآلي للإعلان
               </button>
               <button
+                type="button"
+                onClick={() => setShowPhotoInspector(true)}
+                className="w-full bg-gradient-to-r from-cyan-600 to-teal-600 text-white font-black py-3 rounded-xl flex items-center justify-center gap-2.5 hover:scale-[1.02] active:scale-95 transition-all shadow-[0_0_18px_rgba(6,182,212,0.3)] border border-cyan-300/30 text-sm"
+              >
+                <Scan size={20} />
+                <span>فحص الخدوش والصباغة والمحرك بالإطارات</span>
+              </button>
+              <button
                 onClick={() => setShowMarketAnalysis(true)}
                 className="w-full bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 font-bold py-3 rounded-xl flex items-center justify-center gap-3 transition-all"
               >
@@ -1032,14 +1053,27 @@ export default function AdDetails() {
       {aiAssessmentResult && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/90 backdrop-blur-md z-[100]">
           <div className="bg-[#111] border border-brand-green/50 rounded-2xl w-full max-w-3xl overflow-hidden flex flex-col max-h-[90vh] shadow-2xl shadow-brand-green/20">
-            <div className="p-4 border-b border-white/10 flex items-center justify-between bg-white/5">
+            <div className="p-4 border-b border-white/10 flex items-center justify-between bg-white/5 gap-2">
               <div className="flex items-center gap-3 text-brand-green">
                 <Bot size={28} />
                 <h3 className="font-bold text-xl md:text-2xl">تحليل الخبير الآلي</h3>
               </div>
-              <button onClick={() => setAiAssessmentResult(null)} className="p-2 text-white/40 hover:text-white hover:bg-white/10 rounded-xl transition-all">
-                <X size={24} />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiAssessmentResult(null);
+                    setShowPhotoInspector(true);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-black flex items-center gap-1.5"
+                >
+                  <Scan size={14} />
+                  <span>عرض الإطارات على الصور</span>
+                </button>
+                <button onClick={() => setAiAssessmentResult(null)} className="p-2 text-white/40 hover:text-white hover:bg-white/10 rounded-xl transition-all">
+                  <X size={24} />
+                </button>
+              </div>
             </div>
             
             <div className="p-6 md:p-8 overflow-y-auto no-scrollbar flex flex-col gap-8">
@@ -1116,6 +1150,27 @@ export default function AdDetails() {
         </div>
       )}
       {ad && <MarketAnalysisPopup isOpen={showMarketAnalysis} onClose={() => setShowMarketAnalysis(false)} ad={ad} />}
+      {ad && (
+        <ExpertPhotoInspectorModal
+          isOpen={showPhotoInspector}
+          onClose={() => setShowPhotoInspector(false)}
+          initialImages={ad.images || []}
+          adContext={{
+            title: ad.title,
+            brand: ad.brand,
+            model: ad.model,
+            year: ad.year,
+            price: ad.price,
+            mileage: ad.mileage,
+            engine: ad.engine,
+            fuelType: ad.fuelType,
+            paint: ad.repairs?.length ? ad.repairs.join('، ') : ad.condition,
+            description: ad.description,
+            wilaya: ad.wilaya,
+          }}
+          autoRunOnOpen={true}
+        />
+      )}
     </div>
   );
 }
