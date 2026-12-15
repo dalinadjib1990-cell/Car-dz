@@ -16,36 +16,28 @@ import {
   Cog,
   Plus,
   Trash2,
-  ChevronLeft,
-  ChevronRight,
+  ZoomIn,
   HelpCircle,
   ClipboardCheck,
   RefreshCw,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { toast } from 'sonner';
+import DefectZoomModal, { ZoomableDefect } from './DefectZoomModal';
+import { mapBoxToSvgCoords } from '../utils/visualInspectionMath';
 
-export interface VisualFindingBox {
-  id: string;
+export interface PerImageReport {
   imageIndex: number;
-  box_2d: [number, number, number, number];
-  category:
-    | 'scratch'
-    | 'dent_impact'
-    | 'repainted_refinished'
-    | 'panel_gap_misalignment'
-    | 'rust_corrosion'
-    | 'engine_issue'
-    | 'missing_part'
-    | 'replaced_modified'
-    | 'wear_tear';
-  severity: 'critical' | 'warning' | 'info' | 'good';
-  title: string;
-  confidence: number;
-  evidence: string;
-  possibilities: Array<{ scenario: string; likelihood: number }>;
-  remanufacturedOrRepaintedLikelihood: number;
-  inspectionTip: string;
+  view_type: string;
+  image_quality_note: string;
+  is_clean_car: boolean;
+  is_engine_bay: boolean;
+  condition_score: number;
+  summary: string;
+  paint_analysis: string;
+  invalid_coordinates_count: number;
+  error?: string;
+  defects: ZoomableDefect[];
 }
 
 export interface RemanufacturedZone {
@@ -65,23 +57,25 @@ export interface EngineInspectionReport {
   damagedOrFaultyParts: Array<{ name: string; details: string; severity: string; imageIndex?: number }>;
   replacedOrNonOriginalParts: Array<{ name: string; details: string; likelihood: string; imageIndex?: number }>;
   fluidAndLeakSigns: string[];
-  estimatedEngineRepairDzd: number;
+  estimatedEngineRepairDzd: number | null;
 }
 
 export interface PhotoInspectionReport {
   analyzedImagesCount: number;
+  failedImagesCount: number;
+  invalidCoordinatesTotal: number;
   overallConditionScore: number;
   overallTrustLevel: string;
   executiveSummary: string;
   paintAndBodyAnalysis: string;
-  findings: VisualFindingBox[];
+  perImageReports: PerImageReport[];
+  defects: ZoomableDefect[];
   remanufacturedOrRepaintedZones: RemanufacturedZone[];
   engineInspection: EngineInspectionReport;
   missingOrDamagedGeneralItems: string[];
   allPossibleScenariosSummary: string[];
   buyerFieldChecklist: string[];
-  estimatedTotalCosmeticAndMechanicalFixDzd: number;
-  imageNotes?: Array<{ imageIndex: number; viewType: string; qualityNote: string }>;
+  estimatedTotalCosmeticAndMechanicalFixDzd: number | null;
 }
 
 interface InspectorImageItem {
@@ -111,53 +105,13 @@ interface ExpertPhotoInspectorModalProps {
   autoRunOnOpen?: boolean;
 }
 
-const CATEGORY_LABELS: Record<string, string> = {
-  scratch: 'خدش / احتكاك',
-  dent_impact: 'ضربة / طعجة',
-  repainted_refinished: 'صباغة / معاودة',
-  panel_gap_misalignment: 'عدم تناسق الفواصل',
-  rust_corrosion: 'صدأ / تآكل',
-  engine_issue: 'خلل بالمحرك',
-  missing_part: 'قطعة ناقصة',
-  replaced_modified: 'قطعة مستبدلة / معدلة',
-  wear_tear: 'تآكل واستهلاك',
+const SEVERITY_BADGE: Record<string, { label: string; cls: string }> = {
+  high: { label: 'خطورة عالية', cls: 'bg-rose-600/25 text-rose-300 border-rose-500/40' },
+  medium: { label: 'متوسطة', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40' },
+  low: { label: 'بسيطة', cls: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40' },
 };
 
-const SEVERITY_COLORS: Record<
-  string,
-  { border: string; bg: string; badge: string; text: string; ring: string }
-> = {
-  critical: {
-    border: 'border-rose-500',
-    bg: 'bg-rose-500/15',
-    badge: 'bg-rose-600 text-white',
-    text: 'text-rose-300',
-    ring: 'shadow-[0_0_22px_rgba(244,63,94,0.7)]',
-  },
-  warning: {
-    border: 'border-amber-400',
-    bg: 'bg-amber-400/15',
-    badge: 'bg-amber-500 text-slate-950',
-    text: 'text-amber-300',
-    ring: 'shadow-[0_0_22px_rgba(251,191,36,0.65)]',
-  },
-  info: {
-    border: 'border-cyan-400',
-    bg: 'bg-cyan-400/15',
-    badge: 'bg-cyan-500 text-slate-950',
-    text: 'text-cyan-300',
-    ring: 'shadow-[0_0_22px_rgba(34,211,238,0.65)]',
-  },
-  good: {
-    border: 'border-emerald-400',
-    bg: 'bg-emerald-400/10',
-    badge: 'bg-emerald-500 text-slate-950',
-    text: 'text-emerald-300',
-    ring: 'shadow-[0_0_20px_rgba(52,211,153,0.55)]',
-  },
-};
-
-function compressImageToDataUrl(file: File, maxDim = 1400, quality = 0.84): Promise<string> {
+function compressImageToDataUrl(file: File, maxDim = 1400, quality = 0.85): Promise<string> {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
@@ -204,21 +158,23 @@ export default function ExpertPhotoInspectorModal({
 }: ExpertPhotoInspectorModalProps) {
   const [images, setImages] = useState<InspectorImageItem[]>([]);
   const [activeImageIdx, setActiveImageIdx] = useState(0);
+  const [naturalDims, setNaturalDims] = useState<Record<number, { width: number; height: number }>>({});
   const [analyzing, setAnalyzing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [report, setReport] = useState<PhotoInspectionReport | null>(null);
-  const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
+  const [selectedDefectId, setSelectedDefectId] = useState<string | null>(null);
+  const [zoomDefect, setZoomDefect] = useState<ZoomableDefect | null>(null);
   const [showFrames, setShowFrames] = useState(true);
-  const [categoryFilter, setCategoryFilter] = useState<'all' | 'body_paint' | 'scratches' | 'engine_missing'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'confirmed' | 'suspected'>('all');
   const [activeTab, setActiveTab] = useState<'frames' | 'repaint' | 'engine' | 'checklist'>('frames');
   const [checkedItems, setCheckedItems] = useState<Record<number, boolean>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
   const hasAutoRunRef = useRef(false);
 
-  // Sync initial images whenever modal opens
   useEffect(() => {
     if (!isOpen) {
       hasAutoRunRef.current = false;
+      setZoomDefect(null);
       return;
     }
 
@@ -233,9 +189,11 @@ export default function ExpertPhotoInspectorModal({
 
     setImages(cleanInitial);
     setActiveImageIdx(0);
+    setNaturalDims({});
     setReport(null);
     setErrorMsg(null);
-    setSelectedFindingId(null);
+    setSelectedDefectId(null);
+    setZoomDefect(null);
     setCheckedItems({});
     setActiveTab('frames');
 
@@ -269,20 +227,27 @@ export default function ExpertPhotoInspectorModal({
 
       const data = await response.json();
       if (!response.ok) {
-        throw new Error(data?.error || 'تعذر تحليل الصور');
+        throw new Error(data?.error || 'تعذر تحليل الصور عبر Gemini Vision');
       }
 
-      setReport(data as PhotoInspectionReport);
-      const firstFinding = data?.findings?.[0];
-      if (firstFinding) {
-        setSelectedFindingId(firstFinding.id);
-        setActiveImageIdx(firstFinding.imageIndex || 0);
+      const parsed = data as PhotoInspectionReport;
+      setReport(parsed);
+
+      const firstDef = parsed.defects?.[0];
+      if (firstDef) {
+        setSelectedDefectId(firstDef.id);
+        setActiveImageIdx(firstDef.imageIndex || 0);
       } else {
-        setSelectedFindingId(null);
+        setSelectedDefectId(null);
       }
-      toast.success('تم إكمال الفحص البصري المجهري للصور بنجاح');
+
+      if (parsed.invalidCoordinatesTotal > 0) {
+        toast.warning(`تنبيه: ${parsed.invalidCoordinatesTotal} ملاحظة لم ترجع إحداثيات دقيقة فلم يُرسم لها مربع.`);
+      } else {
+        toast.success('اكتمل الفحص البصري للصور بنجاح');
+      }
     } catch (err: any) {
-      const msg = err?.message || 'حدث خطأ أثناء الفحص البصري للصور';
+      const msg = err?.message || 'حدث خطأ أثناء تحليل الصور — لم يتم عرض أي نتائج وهمية.';
       setErrorMsg(msg);
       toast.error(msg);
     } finally {
@@ -296,7 +261,7 @@ export default function ExpertPhotoInspectorModal({
 
     const remainingSlots = 8 - images.length;
     if (remainingSlots <= 0) {
-      toast.error('الحد الأقصى للفحص المجهري هو 8 صور في المرة الواحدة');
+      toast.error('الحد الأقصى للفحص هو 8 صور في المرة الواحدة');
       e.target.value = '';
       return;
     }
@@ -321,7 +286,12 @@ export default function ExpertPhotoInspectorModal({
       const updated = [...images, ...added];
       setImages(updated);
       setActiveImageIdx(images.length);
-      toast.success(`تمت إضافة ${added.length} صورة — اضغط "تحليل الصور الآن" لتحديث الفحص`);
+      if (images.length === 0) {
+        // Auto-start when user uploads photos in standalone mode!
+        runInspection(updated);
+      } else {
+        toast.success(`تمت إضافة ${added.length} صورة — اضغط "إعادة التحليل" لفحصها`);
+      }
     }
     e.target.value = '';
   };
@@ -335,55 +305,47 @@ export default function ExpertPhotoInspectorModal({
     setReport(null);
   };
 
-  const filteredFindings = useMemo(() => {
-    if (!report?.findings) return [];
-    return report.findings.filter((f) => {
-      if (categoryFilter === 'scratches') {
-        return f.category === 'scratch' || f.category === 'dent_impact' || f.category === 'wear_tear';
-      }
-      if (categoryFilter === 'body_paint') {
-        return (
-          f.category === 'repainted_refinished' ||
-          f.category === 'panel_gap_misalignment' ||
-          f.category === 'rust_corrosion'
-        );
-      }
-      if (categoryFilter === 'engine_missing') {
-        return (
-          f.category === 'engine_issue' ||
-          f.category === 'missing_part' ||
-          f.category === 'replaced_modified'
-        );
-      }
+  const filteredDefects = useMemo(() => {
+    if (!report?.defects) return [];
+    return report.defects.filter((d) => {
+      if (statusFilter === 'confirmed') return d.visual_status === 'confirmed';
+      if (statusFilter === 'suspected') return d.visual_status === 'suspected';
       return true;
     });
-  }, [report?.findings, categoryFilter]);
+  }, [report?.defects, statusFilter]);
 
-  const currentImageFindings = useMemo(
-    () => filteredFindings.filter((f) => f.imageIndex === activeImageIdx),
-    [filteredFindings, activeImageIdx]
+  const currentImageReport = useMemo(
+    () => report?.perImageReports?.find((r) => r.imageIndex === activeImageIdx) || null,
+    [report?.perImageReports, activeImageIdx]
   );
 
-  const selectedFinding = useMemo(
-    () => filteredFindings.find((f) => f.id === selectedFindingId) || null,
-    [filteredFindings, selectedFindingId]
+  const currentImageSvgDefects = useMemo(
+    () =>
+      filteredDefects.filter(
+        (d) => d.imageIndex === activeImageIdx && d.has_valid_box && d.bounding_box !== null
+      ),
+    [filteredDefects, activeImageIdx]
   );
 
-  const stepFinding = (dir: 1 | -1) => {
-    if (filteredFindings.length === 0) return;
-    const currentIdx = filteredFindings.findIndex((f) => f.id === selectedFindingId);
-    const nextIdx =
-      currentIdx === -1
-        ? 0
-        : (currentIdx + dir + filteredFindings.length) % filteredFindings.length;
-    const next = filteredFindings[nextIdx];
-    setSelectedFindingId(next.id);
+  const stepZoomDefect = (dir: 1 | -1) => {
+    if (!zoomDefect || filteredDefects.length === 0) return;
+    const idx = filteredDefects.findIndex((d) => d.id === zoomDefect.id);
+    const nextIdx = idx === -1 ? 0 : (idx + dir + filteredDefects.length) % filteredDefects.length;
+    const next = filteredDefects[nextIdx];
+    setZoomDefect(next);
+    setSelectedDefectId(next.id);
     setActiveImageIdx(next.imageIndex);
   };
 
   if (!isOpen) return null;
 
   const activeImg = images[activeImageIdx];
+  const nat = naturalDims[activeImageIdx] || { width: 1000, height: 1000 };
+  const strokeUnit = Math.max(3, nat.width * 0.0045);
+  const fontUnit = Math.max(16, nat.width * 0.022);
+  const badgeH = Math.max(24, nat.width * 0.032);
+  const badgeW = Math.max(34, nat.width * 0.044);
+
   const scoreColor =
     (report?.overallConditionScore || 0) >= 80
       ? 'text-emerald-400 border-emerald-500/40 bg-emerald-500/15'
@@ -409,15 +371,13 @@ export default function ExpertPhotoInspectorModal({
             </div>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-lg font-black text-white truncate flex items-center gap-2">
-                <span>الخبير البصري المجهري للسيارة والمحرك</span>
+                <span>AI Visual Car Inspector — الفحص البصري المجهري</span>
                 <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-400/30">
-                  <Sparkles size={10} /> تحليل بالإطارات
+                  <Sparkles size={10} /> SVG + Zoom
                 </span>
               </h2>
               <p className="text-[11px] text-white/55 truncate">
-                {adContext?.title
-                  ? `${adContext.title} — كشف الخدوش، الصباغة وإعادة التصنيع، وحالة المحرك والقطع الناقصة`
-                  : 'ارفع صور السيارة والمحرك ليقوم الخبير بوضع إطارات دقيقة على كل عيب واحتمال'}
+                فحص مستقل لكل صورة • مربعات حمراء للضرر الظاهر وبرتقالية للاشتباه • اضغط على أي مربع للتكبير
               </p>
             </div>
           </div>
@@ -436,10 +396,9 @@ export default function ExpertPhotoInspectorModal({
               onClick={() => fileInputRef.current?.click()}
               disabled={analyzing || images.length >= 8}
               className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-bold text-cyan-300 flex items-center gap-1.5 disabled:opacity-40"
-              title="إضافة صور محرك أو زوايا إضافية"
             >
               <Camera size={15} />
-              <span className="hidden sm:inline">إضافة صورة (محرك/زاوية)</span>
+              <span className="hidden sm:inline">تصوير / إضافة صور</span>
               <span className="sm:hidden">+ صورة</span>
             </button>
             <button
@@ -455,7 +414,6 @@ export default function ExpertPhotoInspectorModal({
 
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto p-3 sm:p-5 space-y-5">
-          {/* Empty / Upload Prompt State */}
           {images.length === 0 && (
             <div className="rounded-3xl border-2 border-dashed border-cyan-500/40 bg-cyan-500/5 p-8 sm:p-12 text-center space-y-4">
               <div className="w-16 h-16 rounded-3xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 flex items-center justify-center mx-auto">
@@ -463,10 +421,10 @@ export default function ExpertPhotoInspectorModal({
               </div>
               <div className="space-y-2 max-w-lg mx-auto">
                 <h3 className="text-lg sm:text-xl font-black text-white">
-                  ارفع صور السيارة أو المحرك للفحص المجهري بالإطارات
+                  صوّر السيارة أو ارفع صورها ليحللها الخبير بمربعات دقيقة
                 </h3>
                 <p className="text-xs sm:text-sm text-white/65 leading-relaxed">
-                  أضف صوراً واضحة للهيكل الخارجي، الفواصل بين الأبواب، الصالون، وحجرة المحرك (حتى 8 صور). سيضع الخبير إطارات ملونة مباشرة فوق كل خدش، صباغة، قطعة ناقصة، أو عطل مع كل الاحتمالات الممكنة.
+                  يتم فحص كل صورة بشكل مستقل لاكتشاف الخدوش والانبعاجات والصدأ واختلاف الطلاء وحالة المحرك، مع رسم مربعات حمراء للضرر الظاهر وبرتقالية للاشتباه وإمكانية تكبير أي منطقة بلمسة واحدة.
                 </p>
               </div>
               <button
@@ -475,19 +433,18 @@ export default function ExpertPhotoInspectorModal({
                 className="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-cyan-500 to-indigo-600 text-white font-black text-sm inline-flex items-center gap-2 shadow-xl shadow-cyan-500/25"
               >
                 <Plus size={18} />
-                <span>اختيار أو تصوير صور السيارة</span>
+                <span>تصوير أو اختيار صور السيارة</span>
               </button>
             </div>
           )}
 
-          {/* Photo Viewer + Interactive Bounding Boxes Canvas */}
           {images.length > 0 && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-              {/* LEFT/TOP: Interactive Framed Photo Stage */}
+              {/* LEFT: Original Photo + SVG Bounding Box Layer */}
               <div className="lg:col-span-7 space-y-3">
-                {/* Controls Bar */}
+                {/* Legend & Controls */}
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-white/5 border border-white/10 rounded-2xl p-2.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setShowFrames((v) => !v)}
@@ -499,32 +456,17 @@ export default function ExpertPhotoInspectorModal({
                       )}
                     >
                       {showFrames ? <Eye size={14} /> : <EyeOff size={14} />}
-                      <span>{showFrames ? 'إخفاء الإطارات' : 'إظهار الإطارات'}</span>
+                      <span>{showFrames ? 'إخفاء المربعات' : 'إظهار المربعات'}</span>
                     </button>
 
-                    {report && filteredFindings.length > 0 && (
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => stepFinding(-1)}
-                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-white"
-                          title="الملاحظة السابقة"
-                        >
-                          <ChevronRight size={15} />
-                        </button>
-                        <span className="text-[11px] font-bold text-white/70 px-1.5">
-                          {currentImageFindings.length} إطار في هذه الصورة
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => stepFinding(1)}
-                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-white"
-                          title="الملاحظة التالية"
-                        >
-                          <ChevronLeft size={15} />
-                        </button>
-                      </div>
-                    )}
+                    <div className="flex items-center gap-2 text-[11px] font-bold">
+                      <span className="inline-flex items-center gap-1 text-red-400">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-red-500 inline-block" /> ضرر ظاهر
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-orange-400">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-orange-500 inline-block" /> اشتباه
+                      </span>
+                    </div>
                   </div>
 
                   <button
@@ -534,81 +476,103 @@ export default function ExpertPhotoInspectorModal({
                     className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white text-xs font-black flex items-center gap-1.5 shadow-lg shadow-cyan-500/20 disabled:opacity-50"
                   >
                     {analyzing ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-                    <span>{analyzing ? 'جاري الفحص المجهري...' : report ? 'إعادة التحليل' : 'تحليل الصور الآن'}</span>
+                    <span>{analyzing ? 'جاري فحص كل صورة...' : report ? 'إعادة التحليل' : 'تحليل الصور الآن'}</span>
                   </button>
                 </div>
 
-                {/* Natural Aspect Image Container with Pixel-Accurate Bounding Box Overlays */}
+                {/* SVG Overlay Canvas Stage */}
                 <div className="rounded-2xl border border-white/15 bg-[#04070b] p-2 sm:p-3 flex items-center justify-center min-h-[260px] relative">
                   {activeImg && (
-                    <div className="relative w-fit max-w-full mx-auto overflow-hidden rounded-xl">
+                    <div className="relative inline-block max-w-full leading-none">
                       <img
                         src={activeImg.src}
-                        alt={`صورة الفحص ${activeImageIdx + 1}`}
-                        className="block w-auto h-auto max-w-full max-h-[54vh] select-none"
+                        alt={`صورة السيارة ${activeImageIdx + 1}`}
+                        onLoad={(e) => {
+                          const nw = e.currentTarget.naturalWidth || 1000;
+                          const nh = e.currentTarget.naturalHeight || 1000;
+                          setNaturalDims((prev) => ({
+                            ...prev,
+                            [activeImageIdx]: { width: nw, height: nh },
+                          }));
+                        }}
+                        className="block w-auto h-auto max-w-full max-h-[55vh] select-none rounded-xl"
                       />
 
-                      {/* Bounding Box Overlays */}
-                      {showFrames &&
-                        !analyzing &&
-                        currentImageFindings.map((finding) => {
-                          const [ymin, xmin, ymax, xmax] = finding.box_2d;
-                          const topPct = (ymin / 10).toFixed(2);
-                          const leftPct = (xmin / 10).toFixed(2);
-                          const heightPct = Math.max(2, (ymax - ymin) / 10).toFixed(2);
-                          const widthPct = Math.max(2, (xmax - xmin) / 10).toFixed(2);
-                          const style = SEVERITY_COLORS[finding.severity] || SEVERITY_COLORS.warning;
-                          const isSelected = selectedFindingId === finding.id;
-                          const globalIdx = filteredFindings.findIndex((x) => x.id === finding.id) + 1;
+                      {/* Exact SVG Bounding Boxes Layer */}
+                      {showFrames && !analyzing && currentImageSvgDefects.length > 0 && (
+                        <svg
+                          viewBox={`0 0 ${nat.width} ${nat.height}`}
+                          className="absolute inset-0 w-full h-full pointer-events-none rounded-xl"
+                        >
+                          {currentImageSvgDefects.map((defect) => {
+                            if (!defect.bounding_box) return null;
+                            const { x, y, width, height } = mapBoxToSvgCoords(
+                              defect.bounding_box,
+                              nat.width,
+                              nat.height
+                            );
+                            const isConfirmed = defect.visual_status === 'confirmed';
+                            const stroke = isConfirmed ? '#ef4444' : '#f97316';
+                            const fill = isConfirmed ? 'rgba(239, 68, 68, 0.14)' : 'rgba(249, 115, 22, 0.14)';
+                            const isSelected = selectedDefectId === defect.id;
 
-                          return (
-                            <button
-                              key={finding.id}
-                              type="button"
-                              onClick={() => {
-                                setSelectedFindingId(finding.id);
-                                setActiveTab('frames');
-                              }}
-                              style={{
-                                top: `${topPct}%`,
-                                left: `${leftPct}%`,
-                                width: `${widthPct}%`,
-                                height: `${heightPct}%`,
-                              }}
-                              className={cn(
-                                'absolute rounded-lg border-2 transition-all cursor-pointer group text-right',
-                                style.border,
-                                style.bg,
-                                isSelected ? `${style.ring} border-[3px] z-30 scale-[1.01]` : 'z-20 opacity-90 hover:opacity-100 hover:z-30'
-                              )}
-                              title={finding.title}
-                            >
-                              <span
-                                className={cn(
-                                  'absolute -top-5 right-0 px-1.5 py-0.5 rounded text-[10px] font-black whitespace-nowrap shadow-md flex items-center gap-1',
-                                  style.badge
-                                )}
+                            // Position number badge right next to the box without clipping off-canvas
+                            const labelX = Math.max(2, Math.min(nat.width - badgeW - 2, x));
+                            const labelY = y >= badgeH + 4 ? y - badgeH - 2 : Math.min(nat.height - badgeH - 2, y + 4);
+
+                            return (
+                              <g
+                                key={defect.id}
+                                className="pointer-events-auto cursor-pointer"
+                                onClick={() => {
+                                  setSelectedDefectId(defect.id);
+                                  setZoomDefect(defect);
+                                }}
                               >
-                                <span>#{globalIdx}</span>
-                                <span className="hidden sm:inline">
-                                  {CATEGORY_LABELS[finding.category] || 'ملاحظة'}
-                                </span>
-                              </span>
-                            </button>
-                          );
-                        })}
+                                <rect
+                                  x={x}
+                                  y={y}
+                                  width={width}
+                                  height={height}
+                                  fill={fill}
+                                  stroke={stroke}
+                                  strokeWidth={isSelected ? strokeUnit * 1.45 : strokeUnit}
+                                  strokeDasharray={isConfirmed ? undefined : `${strokeUnit * 2} ${strokeUnit * 1.2}`}
+                                  rx={strokeUnit * 1.5}
+                                />
+                                <rect
+                                  x={labelX}
+                                  y={labelY}
+                                  width={badgeW}
+                                  height={badgeH}
+                                  rx={strokeUnit * 1.4}
+                                  fill={stroke}
+                                />
+                                <text
+                                  x={labelX + badgeW / 2}
+                                  y={labelY + badgeH * 0.68}
+                                  textAnchor="middle"
+                                  fill="#ffffff"
+                                  fontSize={fontUnit}
+                                  fontWeight="900"
+                                >
+                                  #{defect.defectNumber}
+                                </text>
+                              </g>
+                            );
+                          })}
+                        </svg>
+                      )}
 
                       {analyzing && (
-                        <div className="absolute inset-0 bg-black/70 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3 p-6 text-center z-40">
-                          <div className="w-14 h-14 rounded-2xl bg-cyan-500/20 border border-cyan-400/50 flex items-center justify-center text-cyan-300">
-                            <Loader2 size={30} className="animate-spin" />
-                          </div>
+                        <div className="absolute inset-0 bg-black/75 backdrop-blur-[2px] rounded-xl flex flex-col items-center justify-center gap-3 p-6 text-center z-40">
+                          <Loader2 size={32} className="animate-spin text-cyan-400" />
                           <div className="space-y-1">
                             <p className="text-sm sm:text-base font-black text-white">
-                              الخبير البصري يفحص {images.length} صور بدقة مجهرية...
+                              Gemini يفحص {images.length} صورة بشكل مستقل...
                             </p>
                             <p className="text-xs text-cyan-200/80">
-                              فحص الطلاء والانعكاسات، الفواصل، الخدوش، المحرك، وتحديد الإطارات والاحتمالات
+                              تمييز العيوب المؤكدة عن الظلال والانعكاسات وحساب إحداثيات المربعات
                             </p>
                           </div>
                         </div>
@@ -617,14 +581,49 @@ export default function ExpertPhotoInspectorModal({
                   )}
                 </div>
 
-                {/* Thumbnail Selector Strip */}
+                {/* Per-image status alerts (Clean Car / Failed / Invalid Coordinates) */}
+                {!analyzing && currentImageReport && (
+                  <div className="space-y-2">
+                    {currentImageReport.error && (
+                      <div className="rounded-2xl border border-rose-500/40 bg-rose-950/35 p-3 text-xs text-rose-200 flex items-center justify-between gap-2">
+                        <span>{currentImageReport.error}</span>
+                        <button
+                          type="button"
+                          onClick={() => runInspection(images)}
+                          className="px-3 py-1 rounded-lg bg-rose-600 text-white font-black shrink-0"
+                        >
+                          إعادة المحاولة
+                        </button>
+                      </div>
+                    )}
+
+                    {!currentImageReport.error && currentImageReport.is_clean_car && (
+                      <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-200 flex items-center gap-2">
+                        <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
+                        <span>
+                          <strong>السيارة سليمة بصرياً في هذه الصورة:</strong> لم تُرصد خدوش أو انبعاجات أو عيوب ظاهرة (مع تجاهل الظلال والانعكاسات).
+                        </span>
+                      </div>
+                    )}
+
+                    {currentImageReport.invalid_coordinates_count > 0 && (
+                      <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200 flex items-center gap-2">
+                        <AlertTriangle size={17} className="text-amber-400 shrink-0" />
+                        <span>
+                          لم يرجع النموذج إحداثيات صالحة لـ {currentImageReport.invalid_coordinates_count} ملاحظة في هذه الصورة؛ تم عرض وصفها في التقرير دون رسم مربعات غير دقيقة.
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Thumbnail Strip */}
                 <div className="flex items-center gap-2.5 overflow-x-auto pb-1 no-scrollbar">
                   {images.map((imgItem, idx) => {
-                    const countOnImg =
-                      report?.findings?.filter((f) => f.imageIndex === idx).length || 0;
-                    const imgNote = report?.imageNotes?.find((n) => n.imageIndex === idx);
+                    const imgRep = report?.perImageReports?.find((r) => r.imageIndex === idx);
+                    const countOnImg = imgRep?.defects?.length || 0;
                     return (
-                      <div key={imgItem.id} className="relative shrink-0 group">
+                      <div key={imgItem.id} className="relative shrink-0">
                         <button
                           type="button"
                           onClick={() => setActiveImageIdx(idx)}
@@ -640,7 +639,7 @@ export default function ExpertPhotoInspectorModal({
                             #{idx + 1}
                           </span>
                           {countOnImg > 0 && (
-                            <span className="absolute top-1 right-1 px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black">
+                            <span className="absolute top-1 right-1 px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[9px] font-black">
                               {countOnImg}
                             </span>
                           )}
@@ -655,95 +654,21 @@ export default function ExpertPhotoInspectorModal({
                             <Trash2 size={11} />
                           </button>
                         )}
-                        {imgNote?.viewType && (
+                        {imgRep?.view_type && (
                           <p className="text-[9px] text-white/60 text-center mt-1 max-w-[80px] truncate">
-                            {imgNote.viewType}
+                            {imgRep.view_type}
                           </p>
                         )}
                       </div>
                     );
                   })}
                 </div>
-
-                {/* Selected Finding Spotlight Card below image */}
-                {selectedFinding && (
-                  <div
-                    className={cn(
-                      'rounded-2xl border p-4 space-y-3',
-                      SEVERITY_COLORS[selectedFinding.severity]?.border || 'border-cyan-500/40',
-                      'bg-white/[0.04]'
-                    )}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={cn(
-                            'px-2.5 py-1 rounded-lg text-[11px] font-black',
-                            SEVERITY_COLORS[selectedFinding.severity]?.badge
-                          )}
-                        >
-                          {CATEGORY_LABELS[selectedFinding.category] || selectedFinding.category}
-                        </span>
-                        <h4 className="text-sm sm:text-base font-black text-white">
-                          {selectedFinding.title}
-                        </h4>
-                      </div>
-                      <span className="text-xs font-bold text-cyan-300 bg-cyan-500/10 px-2.5 py-1 rounded-lg border border-cyan-500/25">
-                        ثقة الفحص: {selectedFinding.confidence}%
-                      </span>
-                    </div>
-
-                    <p className="text-xs sm:text-sm text-white/85 leading-relaxed">
-                      <strong className="text-cyan-300">الملاحظة البصرية: </strong>
-                      {selectedFinding.evidence}
-                    </p>
-
-                    {selectedFinding.remanufacturedOrRepaintedLikelihood > 0 && (
-                      <div className="space-y-1">
-                        <div className="flex justify-between text-[11px] font-bold">
-                          <span className="text-amber-300">احتمال الصباغة / المعاودة أو إعادة التصنيع:</span>
-                          <span className="text-white">{selectedFinding.remanufacturedOrRepaintedLikelihood}%</span>
-                        </div>
-                        <div className="h-2 rounded-full bg-white/10 overflow-hidden">
-                          <div
-                            className="h-full bg-gradient-to-l from-rose-500 to-amber-400 rounded-full"
-                            style={{ width: `${selectedFinding.remanufacturedOrRepaintedLikelihood}%` }}
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    {selectedFinding.possibilities?.length > 0 && (
-                      <div className="space-y-1.5 pt-1">
-                        <p className="text-[11px] font-black text-white/70">كل الاحتمالات الممكنة:</p>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          {selectedFinding.possibilities.map((p, i) => (
-                            <div
-                              key={i}
-                              className="rounded-xl bg-black/40 border border-white/10 px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                            >
-                              <span className="text-white/85 leading-snug">{p.scenario}</span>
-                              <span className="px-2 py-0.5 rounded-md bg-white/10 text-amber-300 font-black shrink-0">
-                                {p.likelihood}%
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-3 py-2">
-                      <strong>نصيحة الفحص الميداني: </strong>
-                      {selectedFinding.inspectionTip}
-                    </p>
-                  </div>
-                )}
               </div>
 
-              {/* RIGHT: Comprehensive Forensic Report Panel */}
+              {/* RIGHT: Full Inspection Report Panel */}
               <div className="lg:col-span-5 space-y-4">
                 {errorMsg && (
-                  <div className="rounded-2xl border border-rose-500/40 bg-rose-950/30 p-4 text-xs sm:text-sm text-rose-200 flex items-start gap-2.5">
+                  <div className="rounded-2xl border border-rose-500/40 bg-rose-950/35 p-4 text-xs sm:text-sm text-rose-200 flex items-start gap-2.5">
                     <AlertTriangle size={18} className="text-rose-400 shrink-0 mt-0.5" />
                     <div className="space-y-2">
                       <p>{errorMsg}</p>
@@ -761,27 +686,24 @@ export default function ExpertPhotoInspectorModal({
                 {!report && !analyzing && !errorMsg && (
                   <div className="rounded-2xl border border-cyan-500/25 bg-white/[0.03] p-6 text-center space-y-3">
                     <Scan size={28} className="text-cyan-400 mx-auto" />
-                    <p className="text-sm font-bold text-white">جاهز لتحليل {images.length} صورة</p>
-                    <p className="text-xs text-white/60">
-                      اضغط على زر "تحليل الصور الآن" ليقوم الخبير بفحص الخدوش، الصباغة، القطع المبدلة وحالة المحرك.
-                    </p>
+                    <p className="text-sm font-bold text-white">جاهز لفحص {images.length} صورة بشكل مستقل</p>
                     <button
                       type="button"
                       onClick={() => runInspection(images)}
                       className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 text-white font-black text-sm"
                     >
-                      ابدأ الفحص المجهري الآن
+                      ابدأ الفحص ورسم المربعات
                     </button>
                   </div>
                 )}
 
                 {report && (
                   <>
-                    {/* Executive Score Card */}
+                    {/* Executive Summary Card */}
                     <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4 space-y-3">
                       <div className="flex items-center justify-between gap-3">
                         <div className="space-y-1">
-                          <span className="text-[11px] font-bold text-white/55">التقييم البصري العام للهيكل والمحرك</span>
+                          <span className="text-[11px] font-bold text-white/55">نتيجة تقرير الفحص البصري</span>
                           <p className="text-sm font-black text-white">{report.overallTrustLevel}</p>
                         </div>
                         <div className={cn('px-3.5 py-2 rounded-2xl border text-center shrink-0', scoreColor)}>
@@ -792,53 +714,47 @@ export default function ExpertPhotoInspectorModal({
 
                       <p className="text-xs text-white/80 leading-relaxed">{report.executiveSummary}</p>
 
-                      {report.estimatedTotalCosmeticAndMechanicalFixDzd > 0 && (
-                        <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 flex items-center justify-between text-xs">
-                          <span className="text-amber-200 font-bold">التكلفة التقديرية للإصلاحات الظاهرة:</span>
-                          <span className="font-black text-amber-300">
-                            {report.estimatedTotalCosmeticAndMechanicalFixDzd.toLocaleString()} دج (
-                            {(report.estimatedTotalCosmeticAndMechanicalFixDzd / 10000).toFixed(1)} مليون)
-                          </span>
-                        </div>
-                      )}
+                      {report.estimatedTotalCosmeticAndMechanicalFixDzd &&
+                        report.estimatedTotalCosmeticAndMechanicalFixDzd > 0 && (
+                          <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 flex items-center justify-between text-xs">
+                            <span className="text-amber-200 font-bold">تكلفة الإصلاح التقديرية (للعيوب المحددة):</span>
+                            <span className="font-black text-amber-300">
+                              {report.estimatedTotalCosmeticAndMechanicalFixDzd.toLocaleString()} دج
+                            </span>
+                          </div>
+                        )}
                     </div>
 
-                    {/* Report Sub-Tabs */}
+                    {/* Report Tabs */}
                     <div className="grid grid-cols-4 gap-1.5 bg-black/50 p-1.5 rounded-2xl border border-white/10">
                       <button
                         type="button"
                         onClick={() => setActiveTab('frames')}
                         className={cn(
                           'py-2 px-1.5 rounded-xl text-[11px] font-black transition-all flex flex-col items-center gap-1',
-                          activeTab === 'frames'
-                            ? 'bg-cyan-500 text-slate-950'
-                            : 'text-white/70 hover:bg-white/5'
+                          activeTab === 'frames' ? 'bg-cyan-500 text-slate-950' : 'text-white/70 hover:bg-white/5'
                         )}
                       >
                         <Scan size={14} />
-                        <span>الإطارات ({filteredFindings.length})</span>
+                        <span>العيوب ({report.defects.length})</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setActiveTab('repaint')}
                         className={cn(
                           'py-2 px-1.5 rounded-xl text-[11px] font-black transition-all flex flex-col items-center gap-1',
-                          activeTab === 'repaint'
-                            ? 'bg-amber-500 text-slate-950'
-                            : 'text-white/70 hover:bg-white/5'
+                          activeTab === 'repaint' ? 'bg-amber-500 text-slate-950' : 'text-white/70 hover:bg-white/5'
                         )}
                       >
                         <Paintbrush size={14} />
-                        <span>الصباغة ({report.remanufacturedOrRepaintedZones?.length || 0})</span>
+                        <span>الصباغة</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setActiveTab('engine')}
                         className={cn(
                           'py-2 px-1.5 rounded-xl text-[11px] font-black transition-all flex flex-col items-center gap-1',
-                          activeTab === 'engine'
-                            ? 'bg-emerald-500 text-slate-950'
-                            : 'text-white/70 hover:bg-white/5'
+                          activeTab === 'engine' ? 'bg-emerald-500 text-slate-950' : 'text-white/70 hover:bg-white/5'
                         )}
                       >
                         <Cog size={14} />
@@ -849,33 +765,36 @@ export default function ExpertPhotoInspectorModal({
                         onClick={() => setActiveTab('checklist')}
                         className={cn(
                           'py-2 px-1.5 rounded-xl text-[11px] font-black transition-all flex flex-col items-center gap-1',
-                          activeTab === 'checklist'
-                            ? 'bg-indigo-500 text-white'
-                            : 'text-white/70 hover:bg-white/5'
+                          activeTab === 'checklist' ? 'bg-indigo-500 text-white' : 'text-white/70 hover:bg-white/5'
                         )}
                       >
                         <ClipboardCheck size={14} />
-                        <span>الميدان</span>
+                        <span>الفحص</span>
                       </button>
                     </div>
 
-                    {/* Tab 1: Findings & Bounding Boxes List */}
+                    {/* Tab 1: Defects List */}
                     {activeTab === 'frames' && (
                       <div className="space-y-3">
                         <div className="flex flex-wrap gap-1.5">
                           {[
-                            { id: 'all', label: 'الكل' },
-                            { id: 'scratches', label: 'خدوش وضربات' },
-                            { id: 'body_paint', label: 'صباغة وإعادة تصنيع' },
-                            { id: 'engine_missing', label: 'المحرك والنواقص' },
+                            { id: 'all', label: `الكل (${report.defects.length})` },
+                            {
+                              id: 'confirmed',
+                              label: `ضرر مؤكد (${report.defects.filter((d) => d.visual_status === 'confirmed').length})`,
+                            },
+                            {
+                              id: 'suspected',
+                              label: `اشتباه (${report.defects.filter((d) => d.visual_status === 'suspected').length})`,
+                            },
                           ].map((f) => (
                             <button
                               key={f.id}
                               type="button"
-                              onClick={() => setCategoryFilter(f.id as any)}
+                              onClick={() => setStatusFilter(f.id as any)}
                               className={cn(
                                 'px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all',
-                                categoryFilter === f.id
+                                statusFilter === f.id
                                   ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
                                   : 'bg-white/5 border-white/10 text-white/60 hover:text-white'
                               )}
@@ -885,48 +804,85 @@ export default function ExpertPhotoInspectorModal({
                           ))}
                         </div>
 
-                        <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-0.5">
-                          {filteredFindings.length === 0 ? (
+                        <div className="space-y-2.5 max-h-[440px] overflow-y-auto pr-0.5">
+                          {filteredDefects.length === 0 ? (
                             <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs text-emerald-200 flex items-center gap-2">
                               <CheckCircle2 size={18} />
-                              <span>لا توجد ملاحظات مشكوك فيها في هذا التصنيف.</span>
+                              <span>لا توجد عيوب مسجلة في هذا التصنيف.</span>
                             </div>
                           ) : (
-                            filteredFindings.map((f, idx) => {
-                              const style = SEVERITY_COLORS[f.severity] || SEVERITY_COLORS.warning;
-                              const isSelected = selectedFindingId === f.id;
+                            filteredDefects.map((d) => {
+                              const isConfirmed = d.visual_status === 'confirmed';
+                              const sev = SEVERITY_BADGE[d.severity] || SEVERITY_BADGE.medium;
+                              const isSelected = selectedDefectId === d.id;
                               return (
-                                <button
-                                  key={f.id}
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedFindingId(f.id);
-                                    setActiveImageIdx(f.imageIndex);
-                                  }}
+                                <div
+                                  key={d.id}
                                   className={cn(
-                                    'w-full text-right rounded-2xl border p-3 transition-all space-y-1.5',
+                                    'rounded-2xl border p-3 transition-all space-y-2',
                                     isSelected
-                                      ? `${style.border} bg-white/10 shadow-lg`
-                                      : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.06]'
+                                      ? isConfirmed
+                                        ? 'border-red-500 bg-red-950/20'
+                                        : 'border-orange-500 bg-orange-950/20'
+                                      : 'border-white/10 bg-white/[0.03]'
                                   )}
                                 >
-                                  <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-start justify-between gap-2">
                                     <div className="flex items-center gap-2 min-w-0">
-                                      <span className={cn('px-2 py-0.5 rounded text-[10px] font-black shrink-0', style.badge)}>
-                                        #{idx + 1}
+                                      <span
+                                        className={cn(
+                                          'px-2 py-0.5 rounded-lg text-[11px] font-black shrink-0',
+                                          isConfirmed ? 'bg-red-600 text-white' : 'bg-orange-500 text-slate-950'
+                                        )}
+                                      >
+                                        #{d.defectNumber}
                                       </span>
-                                      <span className="text-xs font-black text-white truncate">{f.title}</span>
+                                      <div className="min-w-0">
+                                        <p className="text-xs font-black text-white truncate">{d.defect_type_ar}</p>
+                                        <p className="text-[11px] text-white/60 truncate">{d.location}</p>
+                                      </div>
                                     </div>
-                                    <span className="text-[10px] text-white/55 shrink-0">صورة #{f.imageIndex + 1}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedDefectId(d.id);
+                                        setActiveImageIdx(d.imageIndex);
+                                        setZoomDefect(d);
+                                      }}
+                                      className="px-2.5 py-1 rounded-lg bg-cyan-600/80 hover:bg-cyan-500 text-white text-[11px] font-black flex items-center gap-1 shrink-0"
+                                    >
+                                      <ZoomIn size={12} />
+                                      <span>تكبير</span>
+                                    </button>
                                   </div>
-                                  <p className="text-[11px] text-white/70 line-clamp-2">{f.evidence}</p>
-                                  <div className="flex flex-wrap items-center gap-2 text-[10px] text-amber-300 font-bold">
-                                    <span>{CATEGORY_LABELS[f.category] || f.category}</span>
-                                    {f.remanufacturedOrRepaintedLikelihood > 0 && (
-                                      <span>• احتمال صباغة/تصنيع: {f.remanufacturedOrRepaintedLikelihood}%</span>
+
+                                  <p className="text-xs text-white/80 leading-relaxed">{d.description}</p>
+
+                                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                                    <span className={cn('px-2 py-0.5 rounded-full border', sev.cls)}>{sev.label}</span>
+                                    <span className="px-2 py-0.5 rounded-full bg-white/10 text-cyan-300">
+                                      ثقة {d.confidence}%
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-full bg-white/5 text-white/60">
+                                      صورة #{d.imageIndex + 1}
+                                    </span>
+                                    {!d.has_valid_box && (
+                                      <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300">
+                                        بدون إحداثيات مربع صالحة
+                                      </span>
                                     )}
                                   </div>
-                                </button>
+
+                                  <div className="text-[11px] text-emerald-300 bg-emerald-500/10 rounded-xl px-2.5 py-1.5">
+                                    <strong>الإصلاح المقترح: </strong>
+                                    {d.suggested_repair}
+                                    {d.cost_confidence_sufficient && d.estimated_cost_dzd ? (
+                                      <span className="block text-amber-300 font-black mt-0.5">
+                                        التكلفة التقديرية: {d.estimated_cost_dzd.toLocaleString()} دج
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                </div>
                               );
                             })
                           )}
@@ -934,31 +890,19 @@ export default function ExpertPhotoInspectorModal({
                       </div>
                     )}
 
-                    {/* Tab 2: Repainted / Remanufactured Zones + All Scenarios */}
+                    {/* Tab 2: Repaint & Remanufactured Zones */}
                     {activeTab === 'repaint' && (
                       <div className="space-y-3 max-h-[460px] overflow-y-auto">
-                        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-100 leading-relaxed">
+                        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-100 leading-relaxed whitespace-pre-line">
                           <strong className="block text-amber-300 mb-1">تحليل الطلاء والهيكل:</strong>
                           {report.paintAndBodyAnalysis}
                         </div>
 
                         {report.remanufacturedOrRepaintedZones?.map((zone, i) => (
-                          <div
-                            key={i}
-                            className="rounded-2xl border border-white/10 bg-white/[0.04] p-3.5 space-y-2"
-                          >
+                          <div key={i} className="rounded-2xl border border-white/10 bg-white/[0.04] p-3.5 space-y-2">
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-xs sm:text-sm font-black text-white">{zone.zoneName}</span>
-                              <span
-                                className={cn(
-                                  'px-2.5 py-0.5 rounded-full text-[10px] font-black border',
-                                  zone.status.includes('أصلية')
-                                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/35'
-                                    : zone.status.includes('مشكوك')
-                                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/35'
-                                      : 'bg-rose-500/20 text-rose-300 border-rose-500/35'
-                                )}
-                              >
+                              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black border bg-amber-500/20 text-amber-300 border-amber-500/35">
                                 {zone.status} ({zone.confidence}%)
                               </span>
                             </div>
@@ -975,45 +919,17 @@ export default function ExpertPhotoInspectorModal({
                             )}
                           </div>
                         ))}
-
-                        {report.allPossibleScenariosSummary?.length > 0 && (
-                          <div className="rounded-2xl border border-cyan-500/30 bg-cyan-500/5 p-3.5 space-y-2">
-                            <h4 className="text-xs font-black text-cyan-300">ملخص جميع الاحتمالات الممكنة للسيارة:</h4>
-                            <ul className="space-y-1.5 text-xs text-white/85">
-                              {report.allPossibleScenariosSummary.map((s, i) => (
-                                <li key={i} className="flex items-start gap-2">
-                                  <span className="text-cyan-400 font-black">•</span>
-                                  <span>{s}</span>
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-
-                        {report.missingOrDamagedGeneralItems?.length > 0 && (
-                          <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-3.5 space-y-2">
-                            <h4 className="text-xs font-black text-rose-300">أشياء ناقصة أو تالفة ملاحظة في الصور:</h4>
-                            <ul className="space-y-1 text-xs text-rose-100">
-                              {report.missingOrDamagedGeneralItems.map((item, i) => (
-                                <li key={i}>• {item}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
                       </div>
                     )}
 
-                    {/* Tab 3: Engine Bay Forensics */}
+                    {/* Tab 3: Engine Inspection */}
                     {activeTab === 'engine' && (
                       <div className="space-y-3 max-h-[460px] overflow-y-auto">
                         {!report.engineInspection?.engineDetected ? (
                           <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-5 text-center space-y-3">
                             <Wrench size={28} className="text-amber-300 mx-auto" />
-                            <h4 className="text-sm font-black text-white">لم يتم رصد صورة واضحة للمحرك في صور الإعلان</h4>
-                            <p className="text-xs text-white/75 leading-relaxed">
-                              {report.engineInspection?.summary ||
-                                'أضف صورة واضحة تحت غطاء المحرك (الكابو مفتوح) ليتمكن الخبير من كشف الأغطية الناقصة، التسريبات، الأسلاك، أو القطع المستبدلة.'}
-                            </p>
+                            <h4 className="text-sm font-black text-white">لم تتوفر صورة واضحة للمحرك</h4>
+                            <p className="text-xs text-white/75 leading-relaxed">{report.engineInspection?.summary}</p>
                             <button
                               type="button"
                               onClick={() => fileInputRef.current?.click()}
@@ -1027,30 +943,23 @@ export default function ExpertPhotoInspectorModal({
                           <>
                             <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 space-y-1.5">
                               <div className="flex items-center justify-between gap-2">
-                                <span className="text-xs font-black text-emerald-300">حالة حجرة المحرك</span>
+                                <span className="text-xs font-black text-emerald-300">حالة المحرك</span>
                                 <span className="px-2.5 py-0.5 rounded-full bg-black/40 text-white text-[11px] font-black">
                                   {report.engineInspection.overallStatus}
                                 </span>
                               </div>
                               <p className="text-xs text-white/85 leading-relaxed">{report.engineInspection.summary}</p>
-                              {report.engineInspection.estimatedEngineRepairDzd > 0 && (
-                                <p className="text-[11px] font-black text-amber-300 pt-1">
-                                  تقدير مصاريف تدارك ملاحظات المحرك:{' '}
-                                  {report.engineInspection.estimatedEngineRepairDzd.toLocaleString()} دج
-                                </p>
-                              )}
                             </div>
 
-                            {/* Missing Engine Parts */}
                             <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-3.5 space-y-2">
                               <h4 className="text-xs font-black text-amber-300 flex items-center gap-1.5">
-                                <ShieldAlert size={14} /> أشياء ناقصة أو منزوعة ({report.engineInspection.missingParts.length})
+                                <ShieldAlert size={14} /> قطع ناقصة ({report.engineInspection.missingParts.length})
                               </h4>
                               {report.engineInspection.missingParts.length === 0 ? (
-                                <p className="text-xs text-emerald-300">لم يتم رصد أغطية أو أجزاء ناقصة ظاهرة.</p>
+                                <p className="text-xs text-emerald-300">لا توجد قطع ناقصة ظاهرة.</p>
                               ) : (
                                 report.engineInspection.missingParts.map((m, i) => (
-                                  <div key={i} className="rounded-xl bg-black/40 border border-amber-500/25 p-2.5 text-xs space-y-0.5">
+                                  <div key={i} className="rounded-xl bg-black/40 border border-amber-500/25 p-2.5 text-xs">
                                     <p className="font-black text-amber-200">{m.name}</p>
                                     <p className="text-white/75">{m.details}</p>
                                   </div>
@@ -1058,46 +967,32 @@ export default function ExpertPhotoInspectorModal({
                               )}
                             </div>
 
-                            {/* Damaged / Faulty Parts */}
                             <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-3.5 space-y-2">
                               <h4 className="text-xs font-black text-rose-300 flex items-center gap-1.5">
-                                <AlertTriangle size={14} /> أشياء معطلة / متضررة / تسريبات ({report.engineInspection.damagedOrFaultyParts.length})
+                                <AlertTriangle size={14} /> أعطال / تسريبات ({report.engineInspection.damagedOrFaultyParts.length})
                               </h4>
                               {report.engineInspection.damagedOrFaultyParts.length === 0 ? (
-                                <p className="text-xs text-emerald-300">لا توجد أعطال أو تشققات ظاهرة في الصورة.</p>
+                                <p className="text-xs text-emerald-300">لا توجد أعطال أو تسريبات ظاهرة.</p>
                               ) : (
                                 report.engineInspection.damagedOrFaultyParts.map((d, i) => (
-                                  <div key={i} className="rounded-xl bg-black/40 border border-rose-500/25 p-2.5 text-xs space-y-0.5">
+                                  <div key={i} className="rounded-xl bg-black/40 border border-rose-500/25 p-2.5 text-xs">
                                     <p className="font-black text-rose-200">{d.name}</p>
                                     <p className="text-white/75">{d.details}</p>
                                   </div>
                                 ))
                               )}
-                              {report.engineInspection.fluidAndLeakSigns?.length > 0 && (
-                                <div className="pt-1 space-y-1">
-                                  {report.engineInspection.fluidAndLeakSigns.map((sign, si) => (
-                                    <p key={si} className="text-[11px] text-rose-200">
-                                      • {sign}
-                                    </p>
-                                  ))}
-                                </div>
-                              )}
                             </div>
 
-                            {/* Replaced / Remanufactured / Non-OEM Parts */}
                             <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-3.5 space-y-2">
                               <h4 className="text-xs font-black text-cyan-300 flex items-center gap-1.5">
-                                <Wrench size={14} /> قطع مستبدلة أو غير أصلية ({report.engineInspection.replacedOrNonOriginalParts.length})
+                                <Wrench size={14} /> قطع مستبدلة أو معدلة ({report.engineInspection.replacedOrNonOriginalParts.length})
                               </h4>
                               {report.engineInspection.replacedOrNonOriginalParts.length === 0 ? (
-                                <p className="text-xs text-emerald-300">المكونات الظاهرة تبدو متناسقة مع القطع الأصلية.</p>
+                                <p className="text-xs text-emerald-300">المكونات الظاهرة متناسقة مع الأصل.</p>
                               ) : (
                                 report.engineInspection.replacedOrNonOriginalParts.map((r, i) => (
-                                  <div key={i} className="rounded-xl bg-black/40 border border-cyan-500/25 p-2.5 text-xs space-y-0.5">
-                                    <div className="flex justify-between gap-2">
-                                      <p className="font-black text-cyan-200">{r.name}</p>
-                                      <span className="text-[10px] text-amber-300 font-bold">{r.likelihood}</span>
-                                    </div>
+                                  <div key={i} className="rounded-xl bg-black/40 border border-cyan-500/25 p-2.5 text-xs">
+                                    <p className="font-black text-cyan-200">{r.name}</p>
                                     <p className="text-white/75">{r.details}</p>
                                   </div>
                                 ))
@@ -1108,11 +1003,11 @@ export default function ExpertPhotoInspectorModal({
                       </div>
                     )}
 
-                    {/* Tab 4: Field Inspection Checklist */}
+                    {/* Tab 4: Buyer Field Checklist */}
                     {activeTab === 'checklist' && (
                       <div className="rounded-2xl border border-indigo-500/30 bg-indigo-500/5 p-4 space-y-3 max-h-[460px] overflow-y-auto">
                         <h4 className="text-xs font-black text-indigo-300 flex items-center gap-1.5">
-                          <SearchCheck size={16} /> خطوات التحقق الميداني قبل دفع العربون:
+                          <SearchCheck size={16} /> قائمة التحقق الميداني قبل الشراء:
                         </h4>
                         <div className="space-y-2">
                           {(report.buyerFieldChecklist || []).map((item, idx) => (
@@ -1146,6 +1041,16 @@ export default function ExpertPhotoInspectorModal({
           )}
         </div>
       </div>
+
+      {/* Dedicated Zoom Modal when clicking any SVG box */}
+      <DefectZoomModal
+        isOpen={Boolean(zoomDefect)}
+        onClose={() => setZoomDefect(null)}
+        defect={zoomDefect}
+        imageSrc={zoomDefect ? images[zoomDefect.imageIndex]?.src || '' : ''}
+        totalDefectsCount={filteredDefects.length}
+        onStepDefect={stepZoomDefect}
+      />
     </div>
   );
 }

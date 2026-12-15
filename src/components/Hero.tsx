@@ -1,13 +1,15 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Search, MapPin, Car, Star, PlusSquare, Activity } from 'lucide-react';
+import { Search, MapPin, Car, Star, PlusSquare, Activity, Scan } from 'lucide-react';
 import { BRANDS, WILAYAS } from '../constants/data';
 import MarketAnalysisPopup from './MarketAnalysisPopup';
+import ExpertPhotoInspectorModal from './ExpertPhotoInspectorModal';
 import { LineChart as LineChartIcon } from 'lucide-react';
 
 export default function Hero() {
   const [search, setSearch] = useState('');
   const [showMarketAnalysis, setShowMarketAnalysis] = useState(false);
+  const [showPhotoInspector, setShowPhotoInspector] = useState(false);
   const [brand, setBrand] = useState('');
   const [wilaya, setWilaya] = useState('');
   const navigate = useNavigate();
@@ -65,6 +67,15 @@ export default function Hero() {
             >
               <LineChartIcon size={24} className="drop-shadow-[0_0_8px_rgba(16,185,129,0.8)]" />
               تحليل السوق
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowPhotoInspector(true)}
+              className="btn-secondary !bg-indigo-600/20 !border-indigo-400/40 !text-cyan-300 !py-4 !px-8 text-lg shadow-[0_0_30px_rgba(6,182,212,0.2)] hover:scale-105 hover:bg-indigo-600/35 transition-all flex items-center gap-3 backdrop-blur-md"
+            >
+              <Scan size={24} className="text-cyan-400" />
+              فحص سيارتك بالصور
             </button>
 
             <a 
@@ -147,6 +158,11 @@ export default function Hero() {
         </div>
             </div>
       <MarketAnalysisPopup isOpen={showMarketAnalysis} onClose={() => setShowMarketAnalysis(false)} />
+      <ExpertPhotoInspectorModal
+        isOpen={showPhotoInspector}
+        onClose={() => setShowPhotoInspector(false)}
+        autoRunOnOpen={false}
+      />
     </div>
   );
 }
