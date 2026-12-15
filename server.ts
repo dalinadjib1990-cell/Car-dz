@@ -4,7 +4,7 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
 import * as dotenv from "dotenv";
-import { inspectCarPhotosIndependently } from "./api/_lib/carPhotoInspectorCore";
+import inspectCarPhotosHandler from "./api/gemini/inspect-car-photos";
 
 dotenv.config();
 
@@ -197,18 +197,7 @@ ${userMessage}
 
   // API Route for Deep Forensic Visual Inspection of Car & Engine Photos (per-image independent + strict coordinates)
   app.post("/api/gemini/inspect-car-photos", async (req, res) => {
-    try {
-      const keys = getGeminiKeys();
-      const { images = [], adContext = {} } = req.body || {};
-      if (!Array.isArray(images) || images.length === 0) {
-        return res.status(400).json({ error: "يرجى إرفاق صورة واحدة على الأقل لفحصها." });
-      }
-      const report = await inspectCarPhotosIndependently(images, adContext, keys);
-      return res.json(report);
-    } catch (error: any) {
-      console.error("Final Error in inspect-car-photos:", error);
-      res.status(500).json({ error: error?.message || "حدث خطأ أثناء الفحص البصري للصور." });
-    }
+    return inspectCarPhotosHandler(req, res);
   });
 
   // API Route for Freeform AI Expert Chat

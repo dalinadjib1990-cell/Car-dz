@@ -111,7 +111,7 @@ const SEVERITY_BADGE: Record<string, { label: string; cls: string }> = {
   low: { label: 'بسيطة', cls: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40' },
 };
 
-function compressImageToDataUrl(file: File, maxDim = 1400, quality = 0.85): Promise<string> {
+function compressImageToDataUrl(file: File, maxDim = 1100, quality = 0.78): Promise<string> {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
@@ -212,9 +212,13 @@ export default function ExpertPhotoInspectorModal({
     setAnalyzing(true);
     setErrorMsg(null);
     try {
-      const payloadImages = targetList.slice(0, 8).map((item) =>
-        item.src.startsWith('data:') ? { base64: item.src } : { url: item.src }
-      );
+      const payloadImages = targetList.slice(0, 8).map((item) => {
+        if (item.src.startsWith('data:')) return { base64: item.src };
+        const resolvedUrl = item.src.startsWith('/')
+          ? new URL(item.src, window.location.origin).toString()
+          : item.src;
+        return { url: resolvedUrl };
+      });
 
       const response = await fetch('/api/gemini/inspect-car-photos', {
         method: 'POST',
@@ -225,7 +229,20 @@ export default function ExpertPhotoInspectorModal({
         }),
       });
 
-      const data = await response.json();
+      const rawResponseText = await response.text();
+      let data: any = null;
+      try {
+        data = rawResponseText ? JSON.parse(rawResponseText) : null;
+      } catch {
+        if (response.status === 413) {
+          throw new Error('حجم الصور كبير جداً على السيرفر، يرجى تجربة عدد أقل من الصور أو صور أصغر.');
+        }
+        if (response.status >= 500) {
+          throw new Error('حدث خطأ مؤقت في السيرفر أثناء معالجة الصور، يرجى إعادة المحاولة.');
+        }
+        throw new Error('استجابة غير متوقعة من السيرفر أثناء فحص الصور.');
+      }
+
       if (!response.ok) {
         throw new Error(data?.error || 'تعذر تحليل الصور عبر Gemini Vision');
       }
