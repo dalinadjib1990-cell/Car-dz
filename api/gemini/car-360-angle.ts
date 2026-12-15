@@ -37,28 +37,57 @@ const ANGLE_DESCRIPTIONS: Record<number, { labelAr: string; cameraPrompt: string
   },
 };
 
+function splitKeyList(raw: string): string[] {
+  return raw
+    .split(/[\s,;]+/)
+    .map((k) => k.trim().replace(/^["']|["']$/g, ""))
+    .filter((k) => k.length >= 10);
+}
+
 function getGeminiApiKeys(): string[] {
-  let keys: string[] = [];
-  const keysString =
-    process.env.GEMINI_API_KEYS ||
-    process.env.GEMINI_API_KEY ||
-    process.env.VITE_GEMINI_API_KEYS ||
-    process.env.VITE_GEMINI_API_KEY ||
-    "";
-  if (keysString) {
-    keys = keys.concat(
-      keysString
-        .split(",")
-        .map((k) => k.trim())
-        .filter((k) => k.length > 0)
-    );
-  }
-  for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith("GEMINI_API_KEY_") && typeof value === "string") {
-      keys.push(value.trim());
+  const priorityKeys: string[] = [];
+  const generalKeys: string[] = [];
+
+  const priorityVars = [
+    process.env.GEMINI_IMAGE_API_KEY,
+    process.env.GEMINI_IMAGE_API_KEYS,
+  ];
+  for (const val of priorityVars) {
+    if (typeof val === "string" && val.trim()) {
+      priorityKeys.push(...splitKeyList(val));
     }
   }
-  return [...new Set(keys)].filter((k) => k.length > 0);
+
+  const listVars = [
+    process.env.GEMINI_API_KEYS,
+    process.env.GEMINI_API_KEY,
+    process.env.VITE_GEMINI_API_KEYS,
+    process.env.VITE_GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+    process.env.GOOGLE_API_KEYS,
+  ];
+  for (const val of listVars) {
+    if (typeof val === "string" && val.trim()) {
+      generalKeys.push(...splitKeyList(val));
+    }
+  }
+
+  for (const [key, value] of Object.entries(process.env)) {
+    if (
+      typeof value === "string" &&
+      value.trim() &&
+      /^(VITE_)?(GEMINI|GOOGLE)(_[A-Z0-9]+)*_?KEY[0-9_]*$/i.test(key)
+    ) {
+      if (/IMAGE/i.test(key)) {
+        priorityKeys.push(...splitKeyList(value));
+      } else {
+        generalKeys.push(...splitKeyList(value));
+      }
+    }
+  }
+
+  const shuffledGeneral = [...new Set(generalKeys)].sort(() => Math.random() - 0.5);
+  return [...new Set([...priorityKeys, ...shuffledGeneral])].filter((k) => k.length >= 10);
 }
 
 async function resolveImageToInlineData(
@@ -186,7 +215,7 @@ CRITICAL CONSISTENCY RULES:
       ...(prevPart ? [{ inlineData: { data: prevPart.data, mimeType: prevPart.mimeType } }] : []),
     ];
 
-    const shuffledKeys = [...keys].sort(() => Math.random() - 0.5);
+    const orderedKeys = keys.slice(0, 15);
     const imageModelsToTry = [
       "gemini-2.5-flash-image",
       "gemini-3.1-flash-image",
@@ -197,14 +226,24 @@ CRITICAL CONSISTENCY RULES:
     let generatedBase64 = "";
     let generatedMime = "image/jpeg";
     let modelUsed = "";
+    let workingKey = orderedKeys[0];
     let lastError: any = null;
-    let isQuotaError = false;
+    let freeTierZeroKeys = 0;
+    let rateLimitedKeys = 0;
+    let invalidKeys = 0;
+    let regionBlockedCount = 0;
+    let keysTried = 0;
 
-    outer: for (let i = 0; i < Math.min(shuffledKeys.length, 3); i++) {
+    outer: for (let i = 0; i < orderedKeys.length; i++) {
+      keysTried++;
+      let thisKeySawQuota = false;
+      let thisKeyFreeTierZero = false;
+      let thisKeyInvalid = false;
+
       for (const modelName of imageModelsToTry) {
         try {
           const ai = new GoogleGenAI({
-            apiKey: shuffledKeys[i],
+            apiKey: orderedKeys[i],
             httpOptions: { headers: { "User-Agent": "aistudio-build" } },
           });
 
@@ -222,28 +261,78 @@ CRITICAL CONSISTENCY RULES:
             generatedBase64 = imgPart.inlineData.data;
             generatedMime = imgPart.inlineData.mimeType || "image/jpeg";
             modelUsed = modelName;
+            workingKey = orderedKeys[i];
             break outer;
           }
         } catch (err: any) {
           lastError = err;
           const msg = String(err?.message || "");
-          console.error(`car-360-angle error (angle ${angleDeg}, key ${i}, model ${modelName}):`, msg);
-          if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("quota")) {
-            isQuotaError = true;
+          console.error(`car-360-angle error (angle ${angleDeg}, key ${i + 1}/${orderedKeys.length}, model ${modelName}):`, msg);
+
+          const isFreeTierZero =
+            (msg.includes("limit: 0") || msg.includes("limit:0")) &&
+            /FreeTier|free_tier/i.test(msg);
+
+          if (isFreeTierZero) {
+            thisKeyFreeTierZero = true;
+            // All *-image models share limit: 0 on a Free Tier key; skip straight to the next key
+            break;
+          }
+
+          if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || /quota/i.test(msg)) {
+            thisKeySawQuota = true;
+          } else if (msg.includes("FAILED_PRECONDITION") || msg.includes("not available in your country")) {
+            regionBlockedCount++;
+            break;
+          } else if (
+            msg.includes("API_KEY_INVALID") ||
+            msg.includes("API key not valid") ||
+            msg.includes("UNAUTHENTICATED") ||
+            msg.includes("PERMISSION_DENIED")
+          ) {
+            thisKeyInvalid = true;
+            break;
           }
         }
+      }
+
+      if (thisKeyFreeTierZero) {
+        freeTierZeroKeys++;
+      } else if (thisKeySawQuota) {
+        rateLimitedKeys++;
+      } else if (thisKeyInvalid) {
+        invalidKeys++;
       }
     }
 
     if (!generatedBase64) {
-      if (isQuotaError) {
+      if (freeTierZeroKeys > 0 && rateLimitedKeys === 0) {
+        const extraNote = invalidKeys > 0 ? ` و${invalidKeys} غير صالح` : "";
         return res.status(429).json({
-          error:
-            "مفاتيح Gemini الحالية استنفدت حصة توليد الصور (Quota / Billing). يرجى تفعيل الفوترة أو إضافة مفتاح Gemini يدعم توليد الصور في إعدادات Vercel.",
+          isFreeTierImageBlock: true,
+          keysFoundCount: keys.length,
+          keysTriedCount: keysTried,
+          freeTierZeroCount: freeTierZeroKeys,
+          invalidKeysCount: invalidKeys,
+          error: `تم فحص ${keysTried} من أصل ${keys.length} مفاتيح Gemini (${freeTierZeroKeys} باقة مجانية limit: 0${extraNote}). جوجل تجعل حصة توليد الصور = 0 على المفاتيح المجانية بعكس تحليل النصوص وفحص الصور؛ لذا التدوير بين عدة مفاتيح مجانية لا يفعّل توليد الصور، ويلزم تفعيل الفوترة (Billing) على مشروع لمفتاح واحد على الأقل في Vercel.`,
+        });
+      }
+      if (rateLimitedKeys > 0 || freeTierZeroKeys > 0) {
+        return res.status(429).json({
+          isFreeTierImageBlock: false,
+          keysFoundCount: keys.length,
+          keysTriedCount: keysTried,
+          error: `تم فحص ${keysTried} مفاتيح Gemini (${freeTierZeroKeys} باقة مجانية limit:0، و${rateLimitedKeys} تجاوزت الحد المؤقت). يرجى الانتظار دقيقة أو التأكد من ربط مفتاح بفوترة مفعّلة في إعدادات Vercel.`,
+        });
+      }
+      if (regionBlockedCount > 0) {
+        return res.status(400).json({
+          error: "نموذج توليد الصور غير مدعوم حالياً في المنطقة الجغرافية لمفتاح API المستخدم.",
+          details: lastError?.message,
         });
       }
       return res.status(502).json({
-        error: `تعذر توليد صورة الزاوية ${angleSpec.labelAr} عبر Gemini Image Generation.`,
+        error: `تعذر توليد صورة الزاوية ${angleSpec.labelAr} عبر Gemini Image Generation بعد تجربة ${keysTried} مفاتيح.`,
         details: lastError?.message,
       });
     }
@@ -263,7 +352,7 @@ CRITICAL CONSISTENCY RULES:
 
     try {
       const verifyAi = new GoogleGenAI({
-        apiKey: shuffledKeys[0],
+        apiKey: workingKey,
         httpOptions: { headers: { "User-Agent": "aistudio-build" } },
       });
       const verifyRes = await verifyAi.models.generateContent({

@@ -219,6 +219,7 @@ export default function Car360GeneratorStudioModal({
       setGeneratingAngles(true);
       const collected: Record<number, Car360AngleFrame> = {};
       let prevUrl: string | undefined = undefined;
+      let stoppedByFatal: string | null = null;
 
       for (const spec of CAR_360_ANGLES) {
         if (cancelRef.current) break;
@@ -231,9 +232,19 @@ export default function Car360GeneratorStudioModal({
         } catch (angleErr: any) {
           const errMsg = angleErr?.message || `تعذر توليد زاوية ${spec.labelAr}`;
           setAngleErrors((prev) => ({ ...prev, [spec.angleDeg]: errMsg }));
-          // If quota/billing is exhausted across keys, stop remaining angles immediately
-          if (errMsg.includes('Quota') || errMsg.includes('حصة') || errMsg.includes('الفوترة')) {
+          // If quota/billing/free-tier limit:0 is reached across all keys, stop remaining angles immediately
+          if (
+            errMsg.includes('Quota') ||
+            errMsg.includes('limit: 0') ||
+            errMsg.includes('Free Tier') ||
+            errMsg.includes('حصة') ||
+            errMsg.includes('الفوترة') ||
+            errMsg.includes('الباقة المجانية') ||
+            errMsg.includes('غير مدعوم')
+          ) {
+            stoppedByFatal = errMsg;
             setFatalError(errMsg);
+            toast.error(errMsg);
             break;
           }
         }
@@ -244,7 +255,11 @@ export default function Car360GeneratorStudioModal({
 
       const orderedAngles = CAR_360_ANGLES.map((s) => collected[s.angleDeg]).filter(Boolean);
       if (orderedAngles.length === 0) {
-        toast.error(fatalError || 'لم يتم توليد أي زاوية بنجاح.');
+        if (!stoppedByFatal) {
+          const fallbackMsg = 'لم يتم توليد أي زاوية بنجاح.';
+          setFatalError(fallbackMsg);
+          toast.error(fallbackMsg);
+        }
         return;
       }
 

@@ -2,28 +2,38 @@ import { GoogleGenAI, Type } from "@google/genai";
 
 export const maxDuration = 60;
 
+function splitKeyList(raw: string): string[] {
+  return raw
+    .split(/[\s,;]+/)
+    .map((k) => k.trim().replace(/^["']|["']$/g, ""))
+    .filter((k) => k.length >= 10);
+}
+
 function getGeminiApiKeys(): string[] {
-  let keys: string[] = [];
-  const keysString =
-    process.env.GEMINI_API_KEYS ||
-    process.env.GEMINI_API_KEY ||
-    process.env.VITE_GEMINI_API_KEYS ||
-    process.env.VITE_GEMINI_API_KEY ||
-    "";
-  if (keysString) {
-    keys = keys.concat(
-      keysString
-        .split(",")
-        .map((k) => k.trim())
-        .filter((k) => k.length > 0)
-    );
-  }
-  for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith("GEMINI_API_KEY_") && typeof value === "string") {
-      keys.push(value.trim());
+  const keys: string[] = [];
+  const listVars = [
+    process.env.GEMINI_API_KEYS,
+    process.env.GEMINI_API_KEY,
+    process.env.VITE_GEMINI_API_KEYS,
+    process.env.VITE_GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+    process.env.GOOGLE_API_KEYS,
+  ];
+  for (const val of listVars) {
+    if (typeof val === "string" && val.trim()) {
+      keys.push(...splitKeyList(val));
     }
   }
-  return [...new Set(keys)].filter((k) => k.length > 0);
+  for (const [key, value] of Object.entries(process.env)) {
+    if (
+      typeof value === "string" &&
+      value.trim() &&
+      /^(VITE_)?(GEMINI|GOOGLE)(_[A-Z0-9]+)*_?KEY[0-9_]*$/i.test(key)
+    ) {
+      keys.push(...splitKeyList(value));
+    }
+  }
+  return [...new Set(keys)].filter((k) => k.length >= 10);
 }
 
 async function resolveImageToInlineData(
