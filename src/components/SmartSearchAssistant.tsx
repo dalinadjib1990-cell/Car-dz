@@ -10,6 +10,7 @@ import {
   scoreAndPickBestAd,
 } from '../utils/smartSearchEngine';
 import { toast } from 'sonner';
+import { postJsonWithHandling } from '../utils/apiClient';
 
 interface SmartSearchAssistantProps {
   allAds: Ad[];
@@ -80,14 +81,11 @@ export default function SmartSearchAssistant({
         status: ad.status,
       }));
 
-      const res = await fetch('/api/gemini/smart-search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: q, adsSummary }),
+      const aiData = await postJsonWithHandling<any>('/api/gemini/smart-search', {
+        query: q,
+        adsSummary,
       });
-
-      if (res.ok) {
-        const aiData = await res.json();
+      if (aiData) {
         const aiFiltersRaw = aiData.extractedFilters || {};
         const mergedFilters: SmartSearchFilters = {
           brand: aiFiltersRaw.brand || localFilters.brand || '',

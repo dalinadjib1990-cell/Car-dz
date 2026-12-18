@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { cn, generateId } from '../lib/utils';
 import { toast } from 'sonner';
+import { postJsonWithHandling } from '../utils/apiClient';
 import { motion } from 'motion/react';
 import { 
   Radar, RadarChart, PolarGrid, PolarAngleAxis, ResponsiveContainer, Tooltip
@@ -277,26 +278,12 @@ export default function AdDetails() {
     setAssessingCar(true);
     const loadingToast = toast.loading('الخبير الآلي يحلل السيارة والسوق...');
     try {
-      const response = await fetch('/api/gemini/assess-car', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          adDetails: ad,
-          role: 'viewer',
-          userMessage: 'أعطنا رأيك كخبير محايد في هذه السيارة وهذا السعر بناءً على خبرتك في السوق الجزائري، وحدد سعراً عادلاً.',
-        })
+      const data = await postJsonWithHandling<{ reply: string }>('/api/gemini/assess-car', {
+        adDetails: ad,
+        role: 'viewer',
+        userMessage: 'أعطنا رأيك كخبير محايد في هذه السيارة وهذا السعر بناءً على خبرتك في السوق الجزائري، وحدد سعراً عادلاً.',
       });
 
-      if (!response.ok) {
-        let errMsg = 'فشل التقييم';
-        try {
-          const errData = await response.json();
-          if (errData.error) errMsg = errData.error;
-        } catch(e) {}
-        throw new Error(errMsg);
-      }
-      const data = await response.json();
-      
       setAiAssessmentResult(data.reply);
       toast.success('تم التقييم بنجاح', { id: loadingToast });
     } catch (error: any) {

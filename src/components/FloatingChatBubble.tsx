@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { CarFront, X, Bot, Send, Loader2, Sparkles, Scan } from 'lucide-react';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
@@ -7,11 +7,12 @@ import { useAuth } from '../hooks/useAuth';
 import { useLocation } from 'react-router-dom';
 import { cn } from '../lib/utils';
 import { Chat } from '../types';
-import Messages from '../pages/Messages';
+const Messages = lazy(() => import('../pages/Messages'));
 import ExpertPhotoInspectorModal from './ExpertPhotoInspectorModal';
 import Markdown from 'react-markdown';
 import rehypeRaw from 'rehype-raw';
 import { toast } from 'sonner';
+import { postJsonWithHandling } from '../utils/apiClient';
 
 function cleanMessageText(rawText: string): string {
   if (!rawText) return '';
@@ -154,23 +155,13 @@ export default function FloatingChatBubble() {
     setAiLoading(true);
 
     try {
-      const response = await fetch('/api/gemini/expert-chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: queryText,
-          history: aiMessages.map(m => ({
-            role: m.sender === 'user' ? 'user' : 'model',
-            text: m.text,
-          }))
-        })
+      const data = await postJsonWithHandling<{ reply?: string }>('/api/gemini/expert-chat', {
+        message: queryText,
+        history: aiMessages.map(m => ({
+          role: m.sender === 'user' ? 'user' : 'model',
+          text: m.text,
+        }))
       });
-
-      if (!response.ok) {
-        throw new Error('فشل الاتصال بالخبير');
-      }
-
-      const data = await response.json();
       const botMsg: AIMessage = {
         id: 'bot_' + Date.now(),
         sender: 'bot',
@@ -180,7 +171,7 @@ export default function FloatingChatBubble() {
 
       setAiMessages(prev => [...prev, botMsg]);
     } catch (error: any) {
-      toast.error('حدث خطأ أثناء التواصل مع الخبير الآلي');
+      toast.error(error?.message || 'حدث خطأ أثناء التواصل مع الخبير الآلي');
     } finally {
       setAiLoading(false);
     }
@@ -253,7 +244,9 @@ export default function FloatingChatBubble() {
             <div className="flex-1 w-full relative min-h-0 bg-brand-black flex flex-col">
               {activeTab === 'messages' ? (
                 <div className="absolute inset-0 sm:rounded-b-2xl overflow-hidden flex flex-col">
-                  <Messages isWidget={true} initialChatId={targetChatId} />
+                  <Suspense fallback={<div className="flex-1 flex items-center justify-center"><Loader2 className="animate-spin text-emerald-400" size={28} /></div>}>
+                    <Messages isWidget={true} initialChatId={targetChatId} />
+                  </Suspense>
                 </div>
               ) : (
                 /* AI Expert Chat View */

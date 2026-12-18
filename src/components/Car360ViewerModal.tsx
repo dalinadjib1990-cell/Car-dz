@@ -49,6 +49,7 @@ export default function Car360ViewerModal({
   const [autoSpin, setAutoSpin] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showIdentityPanel, setShowIdentityPanel] = useState(false);
+  const [loadedIndices, setLoadedIndices] = useState<Record<number, boolean>>({});
 
   const stageRef = useRef<HTMLDivElement>(null);
   const modalRootRef = useRef<HTMLDivElement>(null);
@@ -83,6 +84,7 @@ export default function Car360ViewerModal({
     setOrigIndex(0);
     setZoom(1);
     setPan({ x: 0, y: 0 });
+    setLoadedIndices({});
   }, [isOpen, angles.length]);
 
   useEffect(() => {
@@ -92,6 +94,25 @@ export default function Car360ViewerModal({
     }, 650);
     return () => window.clearInterval(timer);
   }, [isOpen, autoSpin, viewMode, angles.length]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      } else if (viewMode === '360' && angles.length > 1) {
+        if (e.key === 'ArrowRight') {
+          setAutoSpin(false);
+          setActiveIndex((prev) => stepFrameIndex(prev, 1, angles.length));
+        } else if (e.key === 'ArrowLeft') {
+          setAutoSpin(false);
+          setActiveIndex((prev) => stepFrameIndex(prev, -1, angles.length));
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, viewMode, angles.length]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -383,6 +404,9 @@ export default function Car360ViewerModal({
                       src={frame.imageUrl}
                       alt={frame.labelAr}
                       draggable={false}
+                      onLoad={() =>
+                        setLoadedIndices((prev) => (prev[idx] ? prev : { ...prev, [idx]: true }))
+                      }
                       className={cn(
                         'max-w-full max-h-[55dvh] sm:max-h-[60dvh] w-auto h-auto object-contain select-none pointer-events-none transition-opacity duration-150',
                         idx === activeIndex
@@ -391,6 +415,13 @@ export default function Car360ViewerModal({
                       )}
                     />
                   ))}
+                  {!loadedIndices[activeIndex] && (
+                    <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-20">
+                      <span className="px-3 py-1.5 rounded-full bg-black/75 border border-white/15 text-[11px] font-bold text-white/80">
+                        جاري تحميل الزاوية...
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Top-right Angle Indicator Overlay */}

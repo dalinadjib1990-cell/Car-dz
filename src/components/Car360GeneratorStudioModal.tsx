@@ -28,7 +28,9 @@ import {
   base64ToFile,
   compressImageFileToDataUrl,
   extractFramesFromVideoFile,
+  validateImageFile,
 } from '../utils/car360Utils';
+import { postJsonWithHandling } from '../utils/apiClient';
 
 interface Car360GeneratorStudioModalProps {
   isOpen: boolean;
@@ -65,6 +67,8 @@ export default function Car360GeneratorStudioModal({
   const [walkaroundFrames, setWalkaroundFrames] = useState<RefPhotoItem[]>([]);
   const [extractingVideo, setExtractingVideo] = useState(false);
   const [classifyingFrames, setClassifyingFrames] = useState(false);
+  const [walkProgressPct, setWalkProgressPct] = useState(0);
+  const [walkProgressText, setWalkProgressText] = useState('');
 
   const [extractingIdentity, setExtractingIdentity] = useState(false);
   const [generatingAngles, setGeneratingAngles] = useState(false);
@@ -130,8 +134,13 @@ export default function Car360GeneratorStudioModal({
     const picked = Array.from(files).slice(0, slots);
     const added: RefPhotoItem[] = [];
     for (let i = 0; i < picked.length; i++) {
+      const validationError = validateImageFile(picked[i]);
+      if (validationError) {
+        toast.error(validationError);
+        continue;
+      }
       try {
-        const dataUrl = await compressImageFileToDataUrl(picked[i], 960, 0.8);
+        const dataUrl = await compressImageFileToDataUrl(picked[i], 960, 0.82);
         added.push({
           id: `up_${Date.now()}_${i}`,
           src: dataUrl,
@@ -157,16 +166,24 @@ export default function Car360GeneratorStudioModal({
     if (!file) return;
     setFatalError(null);
     setExtractingVideo(true);
+    setWalkProgressPct(5);
+    setWalkProgressText('جاري تحضير الفيديو واستخراج اللقطات...');
     try {
-      const frames = await extractFramesFromVideoFile(file, 10, 760, 0.72);
+      const frames = await extractFramesFromVideoFile(file, 10, 820, 0.78, (cur, total) => {
+        const pct = Math.round((cur / total) * 100);
+        setWalkProgressPct(pct);
+        setWalkProgressText(`استخراج لقطات الفيديو (${cur}/${total})...`);
+      });
       setWalkaroundFrames(
         frames.map((src, i) => ({ id: `vframe_${Date.now()}_${i}`, src, isUploadedFile: true }))
       );
-      toast.success(`تم استخراج ${frames.length} لقطة من الفيديو بنجاح! اضغط الآن على فرز الزوايا.`);
+      toast.success(`تم استخراج ${frames.length} لقطة من الفيديو بنجاح! اضغط الآن على فرز وحفظ الزوايا.`);
     } catch (err: any) {
       toast.error(err?.message || 'تعذر استخراج اللقطات من الفيديو.');
     } finally {
       setExtractingVideo(false);
+      setWalkProgressPct(0);
+      setWalkProgressText('');
     }
   };
 
@@ -183,8 +200,13 @@ export default function Car360GeneratorStudioModal({
     const picked = Array.from(files).slice(0, slots);
     const added: RefPhotoItem[] = [];
     for (let i = 0; i < picked.length; i++) {
+      const validationError = validateImageFile(picked[i]);
+      if (validationError) {
+        toast.error(validationError);
+        continue;
+      }
       try {
-        const dataUrl = await compressImageFileToDataUrl(picked[i], 760, 0.75);
+        const dataUrl = await compressImageFileToDataUrl(picked[i], 820, 0.78);
         added.push({
           id: `wup_${Date.now()}_${i}`,
           src: dataUrl,
@@ -207,16 +229,17 @@ export default function Car360GeneratorStudioModal({
     setFatalError(null);
     setAngleErrors({});
     setClassifyingFrames(true);
+    setWalkProgressPct(20);
+    setWalkProgressText(`تحليل وفرز ${walkaroundFrames.length} لقطة عبر Gemini Vision...`);
     try {
-      const res = await fetch('/api/gemini/car-360-classify-frames', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const data = await postJsonWithHandling<any>(
+        '/api/gemini/car-360-classify-frames',
+        {
           frames: walkaroundFrames.map((f) => f.src),
           adContext: adContext || {},
-        }),
-      });
-      const data = await parseJsonSafe(res);
+        },
+        { timeoutMs: 60000 }
+      );
       const extracted: Car360Identity = data.identity;
       setIdentity(extracted);
 
@@ -225,14 +248,23 @@ export default function Car360GeneratorStudioModal({
         labelAr: string;
         frameIndex: number;
         confidence: number;
+        mismatchNote?: string;
       }> = data.selectedAngles || [];
+
+      if (selectedList.length === 0) {
+        throw new Error('لم يتم رصد زوايا خارجية واضحة للسيارة.');
+      }
 
       const builtFrames: Record<number, Car360AngleFrame> = {};
       const storedRefs: string[] = [];
 
-      for (const item of selectedList) {
+      for (let i = 0; i < selectedList.length; i++) {
+        const item = selectedList[i];
         const srcItem = walkaroundFrames[item.frameIndex];
         if (!srcItem) continue;
+        setWalkProgressPct(45 + Math.round(((i + 1) / selectedList.length) * 45));
+        setWalkProgressText(`رفع الزاوية ${item.labelAr} (${i + 1}/${selectedList.length})...`);
+
         let finalUrl = srcItem.src;
         if (!finalUrl.startsWith('http')) {
           finalUrl = await uploadToCloudinary(
@@ -246,8 +278,10 @@ export default function Car360GeneratorStudioModal({
           imageUrl: finalUrl,
           isConfirmedAngle: true,
           isApproximate: false,
-          confidence: item.confidence || 90,
-          mismatchNote: '',
+          confidence: Number.isFinite(Number(item.confidence))
+            ? Math.max(0, Math.min(100, Math.round(Number(item.confidence))))
+            : 0,
+          mismatchNote: item.mismatchNote || '',
           modelUsed: 'gemini-vision-walkaround',
         };
       }
@@ -259,6 +293,8 @@ export default function Car360GeneratorStudioModal({
 
       setAngleFrames(builtFrames);
       setClassifyingFrames(false);
+      setWalkProgressPct(95);
+      setWalkProgressText('حفظ العرض في الإعلان...');
 
       const simData: Car360SimulationData = {
         identity: extracted,
@@ -266,38 +302,24 @@ export default function Car360GeneratorStudioModal({
         angles: orderedAngles,
         createdAt: new Date().toISOString(),
         disclaimer:
-          'لقطات حقيقية للسيارة مرتّبة بالزوايا عبر Gemini Vision (وضع التدوير المجاني) اعتماداً على صور أو فيديو البائع.',
+          'جولة بصرية من لقطات حقيقية للسيارة مرتّبة بالزوايا عبر Gemini Vision (تبديل تفاعلي للصور وليس مجسماً ثلاثي الأبعاد 3D Mesh).',
       };
 
       setSaving(true);
       await onSavedSimulation(simData);
       setSaving(false);
+      setWalkProgressPct(100);
+      setWalkProgressText('');
       toast.success(`تم فرز وحفظ ${orderedAngles.length} زاوية حقيقية في عرض 360° بنجاح!`);
     } catch (err: any) {
       setClassifyingFrames(false);
       setSaving(false);
+      setWalkProgressPct(0);
+      setWalkProgressText('');
       const msg = err?.message || 'تعذر فرز اللقطات حالياً.';
       setFatalError(msg);
       toast.error(msg);
     }
-  };
-
-  const parseJsonSafe = async (res: Response) => {
-    const txt = await res.text();
-    let parsed: any = null;
-    try {
-      parsed = txt ? JSON.parse(txt) : null;
-    } catch {
-      throw new Error(
-        res.status >= 500
-          ? 'حدث خطأ في السيرفر أثناء الاتصال بنموذج توليد الصور.'
-          : 'استجابة غير متوقعة من السيرفر.'
-      );
-    }
-    if (!res.ok) {
-      throw new Error(parsed?.error || 'فشل الطلب عبر السيرفر.');
-    }
-    return parsed;
   };
 
   const generateSingleAngle = async (
@@ -306,20 +328,19 @@ export default function Car360GeneratorStudioModal({
     refSources: string[],
     previousGeneratedUrl?: string
   ): Promise<Car360AngleFrame> => {
-    const res = await fetch('/api/gemini/car-360-angle', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const data = await postJsonWithHandling<any>(
+      '/api/gemini/car-360-angle',
+      {
         angleDeg: deg,
         identity: activeIdentity,
         referenceImages: refSources,
         previousAngleImage: previousGeneratedUrl || null,
-      }),
-    });
-
-    const data = await parseJsonSafe(res);
+      },
+      { timeoutMs: 60000 }
+    );
     const file = base64ToFile(data.imageDataUrl, data.mimeType || 'image/jpeg', `car_360_${deg}.jpg`);
     const uploadedUrl = await uploadToCloudinary(file);
+    const rawConf = Number(data.confidence);
 
     return {
       angleDeg: deg,
@@ -327,7 +348,7 @@ export default function Car360GeneratorStudioModal({
       imageUrl: uploadedUrl,
       isConfirmedAngle: Boolean(data.isConfirmedAngle),
       isApproximate: Boolean(data.isApproximate),
-      confidence: Number(data.confidence) || 70,
+      confidence: Number.isFinite(rawConf) ? Math.max(0, Math.min(100, Math.round(rawConf))) : 0,
       mismatchNote: data.mismatchNote || '',
       modelUsed: data.modelUsed || 'gemini-image',
     };
@@ -345,17 +366,15 @@ export default function Car360GeneratorStudioModal({
     setExtractingIdentity(true);
 
     try {
-      // Ensure local uploaded DataURLs are uploaded to Cloudinary as clean permanent sourceReferenceImages if needed
       const refInputs = refPhotos.map((p) => p.src);
-      const idRes = await fetch('/api/gemini/car-360-identity', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const idData = await postJsonWithHandling<any>(
+        '/api/gemini/car-360-identity',
+        {
           images: refInputs,
           adContext: adContext || {},
-        }),
-      });
-      const idData = await parseJsonSafe(idRes);
+        },
+        { timeoutMs: 55000 }
+      );
       const extracted: Car360Identity = idData.identity;
       setIdentity(extracted);
       setExtractingIdentity(false);
@@ -794,6 +813,21 @@ export default function Car360GeneratorStudioModal({
                   </div>
                 )}
 
+                {(extractingVideo || classifyingFrames || saving) && (
+                  <div className="space-y-1.5 bg-black/40 border border-cyan-500/30 rounded-xl p-3">
+                    <div className="flex items-center justify-between text-xs font-bold">
+                      <span className="text-cyan-300">{walkProgressText || 'جاري المعالجة...'}</span>
+                      <span className="text-white">{walkProgressPct}%</span>
+                    </div>
+                    <div className="h-2 rounded-full bg-black/60 overflow-hidden border border-white/10">
+                      <div
+                        className="h-full bg-gradient-to-l from-cyan-400 to-emerald-400 transition-all duration-300"
+                        style={{ width: `${Math.max(6, walkProgressPct)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
                 {fatalError && (
                   <div className="rounded-xl bg-rose-950/60 border border-rose-500/40 p-3 text-xs text-rose-200 flex items-start gap-2">
                     <AlertTriangle size={16} className="text-rose-400 shrink-0 mt-0.5" />
@@ -895,9 +929,11 @@ export default function Car360GeneratorStudioModal({
         </div>
 
         {/* Footer */}
-        <div className="px-4 sm:px-6 py-3 border-t border-white/10 bg-black/50 flex items-center justify-between gap-2 shrink-0">
+        <div className="px-4 sm:px-6 py-3 border-t border-white/10 bg-black/50 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <span className="text-[11px] text-white/55">
-            AI Visual Simulation • {currentOrderedAngles.length} / 8 زوايا جاهزة
+            {studioMode === 'free_vision'
+              ? 'عرض 360° بزاويا مصورة حقيقية (تبديل صور متسلسل — وليس مجسماً 3D Mesh)'
+              : 'محاكاة بصرية بالذكاء الاصطناعي متعدد الزوايا'} • {currentOrderedAngles.length} / 8 زوايا جاهزة
           </span>
           <div className="flex items-center gap-2">
             {currentOrderedAngles.length > 0 && onOpenViewer && identity && (

@@ -9,6 +9,7 @@ import { Send, User, Search, MoreVertical, Phone, MessageSquare, Volume2, Volume
 import { deleteSingleMessage, deleteFullChat } from '../services/chatService';
 import { uploadToCloudinary } from '../lib/cloudinary';
 import { toast } from 'sonner';
+import { postJsonWithHandling } from '../utils/apiClient';
 import { cn } from '../lib/utils';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import Markdown from 'react-markdown';
@@ -647,25 +648,11 @@ export default function Messages({ isWidget = false, initialChatId }: { isWidget
       const isBuyer = user.uid === activeChat.buyerId;
       const role = isBuyer ? 'buyer' : 'seller';
       
-      const response = await fetch('/api/gemini/assess-car', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          adDetails: adToAssess,
-          role,
-          userMessage: 'أعطنا رأيك كخبير محايد في هذه السيارة وهذا السعر بناءً على خبرتك في السوق الجزائري، وحدد سعراً عادلاً للبائع والمشتري.',
-        })
+      const data = await postJsonWithHandling<{ reply: string }>('/api/gemini/assess-car', {
+        adDetails: adToAssess,
+        role,
+        userMessage: 'أعطنا رأيك كخبير محايد في هذه السيارة وهذا السعر بناءً على خبرتك في السوق الجزائري، وحدد سعراً عادلاً للبائع والمشتري.',
       });
-
-      if (!response.ok) {
-        let errMsg = 'فشل التقييم';
-        try {
-          const errData = await response.json();
-          if (errData.error) errMsg = errData.error;
-        } catch(e) {}
-        throw new Error(errMsg);
-      }
-      const data = await response.json();
       
       const aiMsgObj: Message = {
         id: 'ai_' + Date.now(),
@@ -945,30 +932,16 @@ export default function Messages({ isWidget = false, initialChatId }: { isWidget
                       if (!activeChat || !user) return;
                       const loadingToast = toast.loading('الخبير الآلي يراجع المحادثة...');
                       try {
-                        const response = await fetch('/api/gemini/assess-car', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({
-                            adDetails: {
-                              title: activeChat.adTitle || 'غير متوفر',
-                              price: activeChat.adPrice || 0,
-                              samouni: activeChat.adSamouni || 0,
-                              wilaya: activeChat.adWilaya || 'غير متوفر'
-                            },
-                            role: 'viewer',
-                            userMessage: 'أعطنا رأيك كخبير محايد في هذه المحادثة بين البائع والمشتري واقترح سعراً يرضي الطرفين.',
-                          })
+                        const data = await postJsonWithHandling<{ reply: string }>('/api/gemini/assess-car', {
+                          adDetails: {
+                            title: activeChat.adTitle || 'غير متوفر',
+                            price: activeChat.adPrice || 0,
+                            samouni: activeChat.adSamouni || 0,
+                            wilaya: activeChat.adWilaya || 'غير متوفر'
+                          },
+                          role: 'viewer',
+                          userMessage: 'أعطنا رأيك كخبير محايد في هذه المحادثة بين البائع والمشتري واقترح سعراً يرضي الطرفين.',
                         });
-                  
-                        if (!response.ok) {
-                          let errMsg = 'فشل التقييم';
-                          try {
-                            const errData = await response.json();
-                            if (errData.error) errMsg = errData.error;
-                          } catch(e) {}
-                          throw new Error(errMsg);
-                        }
-                        const data = await response.json();
                         
                         const aiMsgObj: Message = {
                           id: 'ai_' + Date.now(),

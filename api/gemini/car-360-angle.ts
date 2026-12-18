@@ -245,7 +245,7 @@ CRITICAL CONSISTENCY RULES:
         try {
           const ai = new GoogleGenAI({
             apiKey,
-            httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+            httpOptions: { timeout: 25000, headers: { "User-Agent": "aistudio-build" } },
           });
 
           const response = await ai.models.generateContent({
@@ -382,7 +382,7 @@ CRITICAL CONSISTENCY RULES:
     try {
       const verifyAi = new GoogleGenAI({
         apiKey: workingKey,
-        httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+        httpOptions: { timeout: 15000, headers: { "User-Agent": "aistudio-build" } },
       });
       const verifyRes = await verifyAi.models.generateContent({
         model: "gemini-3.5-flash-lite",

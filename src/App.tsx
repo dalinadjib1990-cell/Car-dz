@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Routes, Route, Link, useLocation } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { BackgroundSlider } from './components/BackgroundSlider';
@@ -6,21 +6,21 @@ import Header from './components/Header';
 import MobileNav from './components/MobileNav';
 import AgreementModal from './components/AgreementModal';
 import Home from './pages/Home';
-import Search from './pages/Search';
-import PostAd from './pages/PostAd';
-import Login from './pages/Login';
-import AdDetails from './pages/AdDetails';
-import Profile from './pages/Profile';
-import Messages from './pages/Messages';
-import Admin from './pages/Admin';
-import PrivacyPolicy from './pages/PrivacyPolicy';
-import AiMechanicPage from './modules/ai-mechanic/AiMechanicPage';
-import SparePartsMarket from './pages/parts/SparePartsMarket';
-import PostSparePart from './pages/parts/PostSparePart';
-import SparePartDetails from './pages/parts/SparePartDetails';
-import SellerShopSetup from './pages/parts/SellerShopSetup';
-import PartRequestsPage from './pages/parts/PartRequestsPage';
-import PartMessagesPage from './pages/parts/PartMessagesPage';
+const Search = lazy(() => import('./pages/Search'));
+const PostAd = lazy(() => import('./pages/PostAd'));
+const Login = lazy(() => import('./pages/Login'));
+const AdDetails = lazy(() => import('./pages/AdDetails'));
+const Profile = lazy(() => import('./pages/Profile'));
+const Messages = lazy(() => import('./pages/Messages'));
+const Admin = lazy(() => import('./pages/Admin'));
+const PrivacyPolicy = lazy(() => import('./pages/PrivacyPolicy'));
+const AiMechanicPage = lazy(() => import('./modules/ai-mechanic/AiMechanicPage'));
+const SparePartsMarket = lazy(() => import('./pages/parts/SparePartsMarket'));
+const PostSparePart = lazy(() => import('./pages/parts/PostSparePart'));
+const SparePartDetails = lazy(() => import('./pages/parts/SparePartDetails'));
+const SellerShopSetup = lazy(() => import('./pages/parts/SellerShopSetup'));
+const PartRequestsPage = lazy(() => import('./pages/parts/PartRequestsPage'));
+const PartMessagesPage = lazy(() => import('./pages/parts/PartMessagesPage'));
 import FloatingChatBubble from './components/FloatingChatBubble';
 import { useAuth } from './hooks/useAuth';
 import { AuthProvider } from './context/AuthContext';
@@ -189,25 +189,27 @@ function AppContent() {
         <AgreementModal />
         {!isWidget && <Header />}
         <main className={`flex-1 ${isWidget ? 'pb-0' : 'pb-20 md:pb-0'} w-full`}>
-          <Routes>
-            <Route path="/" element={<Home />} />
-            <Route path="/search" element={<Search />} />
-            <Route path="/post" element={<PostAd />} />
-            <Route path="/login" element={<Login />} />
-            <Route path="/ad/:id" element={<AdDetails />} />
-            <Route path="/profile" element={<Profile />} />
-            <Route path="/messages" element={<Messages />} />
-            <Route path="/admin" element={<Admin />} />
-            <Route path="/privacy-policy" element={<PrivacyPolicy />} />
-            <Route path="/ai-mechanic" element={<AiMechanicPage />} />
-            <Route path="/parts" element={<SparePartsMarket />} />
-            <Route path="/parts/post" element={<PostSparePart />} />
-            <Route path="/parts/seller" element={<SellerShopSetup />} />
-            <Route path="/parts/shops" element={<SellerShopSetup />} />
-            <Route path="/parts/requests" element={<PartRequestsPage />} />
-            <Route path="/parts/messages" element={<PartMessagesPage />} />
-            <Route path="/parts/:id" element={<SparePartDetails />} />
-          </Routes>
+          <Suspense fallback={<LoadingScreen />}>
+            <Routes>
+              <Route path="/" element={<Home />} />
+              <Route path="/search" element={<Search />} />
+              <Route path="/post" element={<PostAd />} />
+              <Route path="/login" element={<Login />} />
+              <Route path="/ad/:id" element={<AdDetails />} />
+              <Route path="/profile" element={<Profile />} />
+              <Route path="/messages" element={<Messages />} />
+              <Route path="/admin" element={<Admin />} />
+              <Route path="/privacy-policy" element={<PrivacyPolicy />} />
+              <Route path="/ai-mechanic" element={<AiMechanicPage />} />
+              <Route path="/parts" element={<SparePartsMarket />} />
+              <Route path="/parts/post" element={<PostSparePart />} />
+              <Route path="/parts/seller" element={<SellerShopSetup />} />
+              <Route path="/parts/shops" element={<SellerShopSetup />} />
+              <Route path="/parts/requests" element={<PartRequestsPage />} />
+              <Route path="/parts/messages" element={<PartMessagesPage />} />
+              <Route path="/parts/:id" element={<SparePartDetails />} />
+            </Routes>
+          </Suspense>
         </main>
         {!isWidget && <div className="no-print"><FloatingChatBubble /></div>}
         {!isWidget && <div className="no-print"><MobileNav /></div>}

@@ -115,6 +115,47 @@ const IDENTITY_SCHEMA = {
   ],
 };
 
+function classifyGeminiError(err: any): {
+  kind: "invalid_key" | "bad_request" | "model_not_found" | "quota" | "transient" | "unknown";
+} {
+  const msg = String(err?.message || "");
+  if (
+    msg.includes("API_KEY_INVALID") ||
+    msg.includes("API key not valid") ||
+    msg.includes("UNAUTHENTICATED") ||
+    msg.includes("PERMISSION_DENIED") ||
+    msg.includes('"code":401') ||
+    msg.includes('"code":403')
+  ) {
+    return { kind: "invalid_key" };
+  }
+  if (msg.includes("NOT_FOUND") || msg.includes('"code":404')) {
+    return { kind: "model_not_found" };
+  }
+  if (msg.includes("INVALID_ARGUMENT") || msg.includes('"code":400')) {
+    return { kind: "bad_request" };
+  }
+  if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || /quota/i.test(msg)) {
+    return { kind: "quota" };
+  }
+  if (
+    msg.includes("503") ||
+    msg.includes("504") ||
+    msg.includes("UNAVAILABLE") ||
+    msg.includes("DEADLINE_EXCEEDED") ||
+    msg.includes("500") ||
+    msg.includes("ETIMEDOUT") ||
+    /timeout|aborted/i.test(msg)
+  ) {
+    return { kind: "transient" };
+  }
+  return { kind: "unknown" };
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export default async function handler(req: any, res: any) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -158,58 +199,95 @@ ${adContext?.brand || ""} ${adContext?.model || ""} ${adContext?.year || ""} —
       ...resolvedParts.map((p) => ({ inlineData: { data: p.data, mimeType: p.mimeType } })),
     ];
 
-    const shuffledKeys = [...keys].sort(() => Math.random() - 0.5);
+    const shuffledKeys = [...keys].sort(() => Math.random() - 0.5).slice(0, 6);
     const modelsToTry = [
       "gemini-3.5-flash-lite",
-      "gemini-3.5-flash",
-      "gemini-2.5-flash",
-      "gemini-3.1-flash-lite",
       "gemini-3.8-flash",
+      "gemini-2.5-flash",
+      "gemini-3.5-flash",
+      "gemini-3.1-flash-lite",
     ];
-    let lastError: any = null;
+    let sawQuota = false;
+    let sawTransient = false;
+    let sawInvalidKey = false;
 
-    for (let i = 0; i < Math.min(shuffledKeys.length, 3); i++) {
+    for (let i = 0; i < shuffledKeys.length; i++) {
+      let keyInvalid = false;
       for (const modelName of modelsToTry) {
-        try {
-          const ai = new GoogleGenAI({
-            apiKey: shuffledKeys[i],
-            httpOptions: { headers: { "User-Agent": "aistudio-build" } },
-          });
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const ai = new GoogleGenAI({
+              apiKey: shuffledKeys[i],
+              httpOptions: { timeout: 22000, headers: { "User-Agent": "aistudio-build" } },
+            });
 
-          const response = await ai.models.generateContent({
-            model: modelName,
-            contents,
-            config: {
-              systemInstruction,
-              temperature: 0.1,
-              responseMimeType: "application/json",
-              responseSchema: IDENTITY_SCHEMA,
-            },
-          });
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents,
+              config: {
+                systemInstruction,
+                temperature: 0.1,
+                responseMimeType: "application/json",
+                responseSchema: IDENTITY_SCHEMA,
+              },
+            });
 
-          let rawText = response.text || "";
-          const match = rawText.match(/\{[\s\S]*\}/);
-          if (match) rawText = match[0];
-          const parsed = JSON.parse(rawText);
+            let rawText = response.text || "";
+            const match = rawText.match(/\{[\s\S]*\}/);
+            if (match) rawText = match[0];
+            if (!rawText) throw new Error("Empty response");
+            const parsed = JSON.parse(rawText);
 
-          return res.status(200).json({
-            identity: parsed,
-            referenceCount: resolvedParts.length,
-          });
-        } catch (err: any) {
-          lastError = err;
-          console.error(`car-360-identity error (key ${i}, model ${modelName}):`, err?.message);
-          if (String(err?.message || "").includes("INVALID_ARGUMENT")) break;
+            return res.status(200).json({
+              identity: parsed,
+              referenceCount: resolvedParts.length,
+            });
+          } catch (err: any) {
+            const classified = classifyGeminiError(err);
+            console.error(`car-360-identity error (key ${i + 1}, model ${modelName}, kind ${classified.kind})`);
+            if (classified.kind === "invalid_key") {
+              sawInvalidKey = true;
+              keyInvalid = true;
+              break;
+            }
+            if (classified.kind === "bad_request") {
+              return res.status(400).json({ error: "تنسيق الصور المرسلة غير صالح لتحليل الهوية." });
+            }
+            if (classified.kind === "model_not_found") {
+              break;
+            }
+            if (classified.kind === "quota") {
+              sawQuota = true;
+              break;
+            }
+            if (classified.kind === "transient") {
+              sawTransient = true;
+              if (attempt === 0) {
+                await sleep(450);
+                continue;
+              }
+            }
+            break;
+          }
         }
+        if (keyInvalid) break;
       }
     }
 
+    if (sawQuota) {
+      return res.status(429).json({ error: "تم بلوغ الحد المؤقت لطلبات Gemini، يرجى المحاولة بعد دقيقة." });
+    }
+    if (sawTransient) {
+      return res.status(503).json({ error: "خدمة التحليل تشهد ضغطاً مؤقتاً، يرجى إعادة المحاولة بعد لحظات." });
+    }
+    if (sawInvalidKey) {
+      return res.status(403).json({ error: "مفاتيح Gemini API الحالية غير صالحة." });
+    }
     return res.status(502).json({
       error: "تعذر استخراج هوية السيارة حالياً عبر Gemini، يرجى إعادة المحاولة.",
-      details: lastError?.message,
     });
   } catch (error: any) {
-    console.error("Final error in car-360-identity:", error);
-    return res.status(500).json({ error: error?.message || "حدث خطأ غير متوقع أثناء تحليل هوية السيارة." });
+    console.error("Final error in car-360-identity:", error?.message || "unknown");
+    return res.status(500).json({ error: "حدث خطأ غير متوقع أثناء تحليل هوية السيارة." });
   }
 }

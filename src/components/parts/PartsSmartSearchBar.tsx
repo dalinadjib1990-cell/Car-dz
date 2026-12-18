@@ -4,6 +4,7 @@ import { SparePart, PartSearchFilters } from '../../types/parts';
 import { parsePartQueryLocally, rankRealParts } from '../../utils/partsSmartSearch';
 import { usePartsLang } from '../../hooks/usePartsLang';
 import { toast } from 'sonner';
+import { postJsonWithHandling } from '../../utils/apiClient';
 
 interface PartsSmartSearchBarProps {
   allParts: SparePart[];
@@ -67,14 +68,12 @@ export default function PartsSmartSearchBar({ allParts, onSmartSearchApplied }: 
           isVerifiedSeller: p.isVerifiedSeller,
         }));
 
-      const res = await fetch('/api/gemini/parts-smart-search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: q, partsSummary }),
+      const aiData = await postJsonWithHandling<any>('/api/gemini/parts-smart-search', {
+        query: q,
+        partsSummary,
       });
 
-      if (res.ok) {
-        const aiData = await res.json();
+      if (aiData) {
         const rawF = aiData.extractedFilters || {};
         const mergedFilters: Partial<PartSearchFilters> = {
           categoryId: rawF.categoryId || localParsed.filters.categoryId || '',

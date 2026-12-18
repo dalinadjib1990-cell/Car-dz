@@ -4,6 +4,22 @@ const CLOUD_NAME = 'doaxziqm7';
 const UPLOAD_PRESET = 'nadjib dali';
 const MAX_DIRECT_SIZE_BYTES = 1.8 * 1024 * 1024; // Compress large mobile photos (> 1.8MB)
 const MAX_DIMENSION_PX = 1600;
+const MAX_ALLOWED_IMAGE_BYTES = 20 * 1024 * 1024; // 20MB hard limit per image
+
+export function validateUploadImageFile(file: File): void {
+  if (!file || !(file instanceof Blob)) {
+    throw new Error('ملف الصورة غير صالح.');
+  }
+  if (!file.type || !file.type.startsWith('image/')) {
+    throw new Error(`الملف "${file.name || 'المحدد'}" ليس صورة صالحة (JPG / PNG / WEBP).`);
+  }
+  if (file.size <= 0) {
+    throw new Error('ملف الصورة فارغ أو تالف.');
+  }
+  if (file.size > MAX_ALLOWED_IMAGE_BYTES) {
+    throw new Error('حجم الصورة يتجاوز الحد الأقصى المسموح (20 ميجابايت).');
+  }
+}
 
 async function optimizeImageForUpload(file: File): Promise<File> {
   if (!file.type.startsWith('image/') || file.type === 'image/gif') {
@@ -48,7 +64,7 @@ async function optimizeImageForUpload(file: File): Promise<File> {
             resolve(new File([blob], cleanName, { type: 'image/jpeg' }));
           },
           'image/jpeg',
-          0.85
+          0.86
         );
       } catch {
         URL.revokeObjectURL(objectUrl);
@@ -69,6 +85,7 @@ export const uploadToCloudinary = async (
   file: File,
   onProgress?: (progress: number) => void
 ): Promise<string> => {
+  validateUploadImageFile(file);
   const preparedFile = await optimizeImageForUpload(file);
 
   const formData = new FormData();
@@ -97,7 +114,7 @@ export const uploadToCloudinary = async (
     return secureUrl;
   } catch (error: any) {
     const cloudMsg = error?.response?.data?.error?.message;
-    console.error('Error uploading to Cloudinary:', cloudMsg || error);
+    console.error('Error uploading to Cloudinary:', cloudMsg || error?.message || 'upload failed');
     throw new Error(
       cloudMsg
         ? `فشل رفع الصورة (${cloudMsg}). يرجى المحاولة بصورة أخرى.`

@@ -49,13 +49,55 @@ function getGeminiApiKeys(): string[] {
   return [...new Set(keys)].filter((k) => k.length >= 10);
 }
 
+function classifyGeminiError(err: any): {
+  kind: "invalid_key" | "bad_request" | "model_not_found" | "quota" | "transient" | "unknown";
+} {
+  const msg = String(err?.message || "");
+  if (
+    msg.includes("API_KEY_INVALID") ||
+    msg.includes("API key not valid") ||
+    msg.includes("UNAUTHENTICATED") ||
+    msg.includes("PERMISSION_DENIED") ||
+    msg.includes('"code":401') ||
+    msg.includes('"code":403')
+  ) {
+    return { kind: "invalid_key" };
+  }
+  if (msg.includes("NOT_FOUND") || msg.includes('"code":404')) {
+    return { kind: "model_not_found" };
+  }
+  if (msg.includes("INVALID_ARGUMENT") || msg.includes('"code":400')) {
+    return { kind: "bad_request" };
+  }
+  if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || /quota/i.test(msg)) {
+    return { kind: "quota" };
+  }
+  if (
+    msg.includes("503") ||
+    msg.includes("504") ||
+    msg.includes("UNAVAILABLE") ||
+    msg.includes("DEADLINE_EXCEEDED") ||
+    msg.includes("500") ||
+    msg.includes("ETIMEDOUT") ||
+    /timeout|aborted/i.test(msg)
+  ) {
+    return { kind: "transient" };
+  }
+  return { kind: "unknown" };
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function resolveImageToInlineData(
   item: any
 ): Promise<{ data: string; mimeType: string } | null> {
   if (typeof item === "string") {
     if (item.startsWith("data:")) {
-      const match = item.match(/^data:([^;]+);base64,(.+)$/);
-      if (match) return { mimeType: match[1], data: match[2] };
+      const match = item.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      if (match && match[2].length > 32) return { mimeType: match[1], data: match[2] };
+      return null;
     } else if (item.startsWith("http")) {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 12000);
@@ -65,9 +107,10 @@ async function resolveImageToInlineData(
           headers: { "User-Agent": "MarketAutoDZ-360Frames/1.0" },
         });
         if (!res.ok) return null;
-        const mimeType = res.headers.get("content-type") || "image/jpeg";
+        const mimeType = (res.headers.get("content-type") || "image/jpeg").split(";")[0].trim();
         if (!mimeType.startsWith("image/")) return null;
         const arrBuf = await res.arrayBuffer();
+        if (arrBuf.byteLength < 100) return null;
         return { data: Buffer.from(arrBuf).toString("base64"), mimeType };
       } catch {
         return null;
@@ -82,10 +125,13 @@ async function resolveImageToInlineData(
     if (item.base64) {
       const raw = String(item.base64);
       if (raw.startsWith("data:")) {
-        const match = raw.match(/^data:([^;]+);base64,(.+)$/);
-        if (match) return { mimeType: match[1], data: match[2] };
+        const match = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+        if (match && match[2].length > 32) return { mimeType: match[1], data: match[2] };
+        return null;
       }
-      return { data: raw, mimeType: item.mimeType || "image/jpeg" };
+      const mt = String(item.mimeType || "image/jpeg").split(";")[0].trim();
+      if (!mt.startsWith("image/") || raw.length < 32) return null;
+      return { data: raw, mimeType: mt };
     }
     if (item.url && String(item.url).startsWith("http")) {
       return resolveImageToInlineData(String(item.url));
@@ -164,6 +210,63 @@ function snapToAllowedAngle(rawAngle: number): number | null {
   return best;
 }
 
+/**
+ * Enforces unique 1-to-1 frameIndex-to-angle assignment sorted by quality descending,
+ * so a single photo/frame is never duplicated across multiple angles.
+ */
+export function selectUniqueAngleFrames(
+  classified: any[],
+  validFrameIndices: Set<number>,
+  strictMode: boolean
+): Record<number, { frameIndex: number; qualityScore: number; noteAr: string }> {
+  const candidates: Array<{
+    frameIndex: number;
+    angleDeg: number;
+    qualityScore: number;
+    noteAr: string;
+  }> = [];
+
+  for (const item of classified) {
+    const idxNum = Number(item?.frameIndex);
+    const rawAngle = Number(item?.angleDeg);
+    if (!Number.isInteger(idxNum) || !validFrameIndices.has(idxNum)) continue;
+    if (rawAngle < 0) continue;
+    if (strictMode && (!item?.isExteriorCar || item?.isSameCar === false)) continue;
+
+    const snapped = snapToAllowedAngle(rawAngle);
+    if (snapped === null) continue;
+
+    const rawScore = Number(item?.qualityScore);
+    const score = Number.isFinite(rawScore) ? Math.max(0, Math.min(100, Math.round(rawScore))) : 0;
+    if (strictMode && score < 35) continue;
+
+    candidates.push({
+      frameIndex: idxNum,
+      angleDeg: snapped,
+      qualityScore: score,
+      noteAr: String(item?.noteAr || "").trim(),
+    });
+  }
+
+  candidates.sort((a, b) => b.qualityScore - a.qualityScore);
+
+  const byAngle: Record<number, { frameIndex: number; qualityScore: number; noteAr: string }> = {};
+  const usedFrames = new Set<number>();
+
+  for (const c of candidates) {
+    if (byAngle[c.angleDeg]) continue;
+    if (usedFrames.has(c.frameIndex)) continue;
+    byAngle[c.angleDeg] = {
+      frameIndex: c.frameIndex,
+      qualityScore: c.qualityScore,
+      noteAr: c.noteAr,
+    };
+    usedFrames.add(c.frameIndex);
+  }
+
+  return byAngle;
+}
+
 export default async function handler(req: any, res: any) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -197,11 +300,13 @@ export default async function handler(req: any, res: any) {
       return res.status(400).json({ error: "تعذر قراءة الصور أو إطارات الفيديو المرفوعة." });
     }
 
+    const validFrameIndices = new Set(validParts.map((p) => p.idx));
+
     const systemInstruction = `أنت خبير الرؤية الحاسوبية لمحاكي 360° في Market Auto DZ.
 تستقبل مجموعة من الصور الحقيقية أو الإطارات المستخرجة من فيديو حول سيارة واحدة.
 مهمتك بدقة عالية:
 1) استخراج الهوية البصرية الحقيقية للسيارة (identity) بالعربية.
-2) تصنيف كل إطار حسب رقمه (frameIndex من 0 إلى ${validParts.length - 1}) بدقة:
+2) تصنيف كل إطار حسب رقمه الحقيقي (frameIndex كما هو مذكور قبل كل صورة) بدقة دون تكرار:
    - angleDeg: أقرب زاوية خارجية للسيارة من القائمة [0, 45, 90, 135, 180, 225, 270, 315]:
      * 0: أمام السيارة مباشرة (المصابيح والشبك في الوسط)
      * 45: أمام يمين (الزاوية الأمامية لجهة الراكب الأيمن للسيارة)
@@ -211,13 +316,13 @@ export default async function handler(req: any, res: any) {
      * 225: خلف يسار
      * 270: جانب يسار كامل
      * 315: أمام يسار (جهة السائق)
-     * -1: إذا كانت الصورة داخلية (صالون/مقود)، للمحرك، مهزوزة جداً، أو لا تظهر السيارة بوضوح.
+     * -1: إذا كانت الصورة داخلية (صالون/مقود)، للمحرك، ضبابية/مهزوزة جداً، أو لا تظهر السيارة بوضوح.
    - isExteriorCar: true فقط إذا كانت لقطة خارجية واضحة للسيارة.
    - isSameCar: true إذا كانت لنفس السيارة.
-   - qualityScore: من 0 إلى 100 حسب وضوح السيارة وكامل إطارها.`;
+   - qualityScore: من 0 إلى 100 حسب وضوح السيارة وكامل إطارها (أقل من 35 للصور الضبابية أو المظلمة).`;
 
     const promptText = `حلل ورتّب هذه اللقطات الـ (${validParts.length}) حول السيارة (معلومات الإعلان: ${adContext?.brand || ""} ${adContext?.model || ""} ${adContext?.year || ""}).
-أعطِ كل صورة رقم frameIndex المطابق لترتيبها من 0 إلى ${validParts.length - 1}.`;
+حافظ على رقم frameIndex المذكور فوق كل صورة بدقة.`;
 
     const contents: any[] = [
       { text: promptText },
@@ -227,130 +332,135 @@ export default async function handler(req: any, res: any) {
       ]),
     ];
 
-    const shuffledKeys = [...keys].sort(() => Math.random() - 0.5);
+    const shuffledKeys = [...keys].sort(() => Math.random() - 0.5).slice(0, 6);
     const modelsToTry = [
       "gemini-3.5-flash-lite",
-      "gemini-3.5-flash",
-      "gemini-2.5-flash",
-      "gemini-3.1-flash-lite",
       "gemini-3.8-flash",
+      "gemini-2.5-flash",
+      "gemini-3.5-flash",
+      "gemini-3.1-flash-lite",
     ];
-    let lastError: any = null;
 
-    for (let i = 0; i < Math.min(shuffledKeys.length, 6); i++) {
+    let sawQuota = false;
+    let sawTransient = false;
+    let sawInvalidKey = false;
+
+    for (let i = 0; i < shuffledKeys.length; i++) {
+      let keyInvalid = false;
       for (const modelName of modelsToTry) {
-        try {
-          const ai = new GoogleGenAI({
-            apiKey: shuffledKeys[i],
-            httpOptions: { headers: { "User-Agent": "aistudio-build" } },
-          });
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const ai = new GoogleGenAI({
+              apiKey: shuffledKeys[i],
+              httpOptions: { timeout: 22000, headers: { "User-Agent": "aistudio-build" } },
+            });
 
-          const response = await ai.models.generateContent({
-            model: modelName,
-            contents,
-            config: {
-              systemInstruction,
-              temperature: 0.1,
-              responseMimeType: "application/json",
-              responseSchema: CLASSIFY_SCHEMA,
-            },
-          });
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents,
+              config: {
+                systemInstruction,
+                temperature: 0.1,
+                responseMimeType: "application/json",
+                responseSchema: CLASSIFY_SCHEMA,
+              },
+            });
 
-          let rawText = response.text || "";
-          const match = rawText.match(/\{[\s\S]*\}/);
-          if (match) rawText = match[0];
-          const parsed = JSON.parse(rawText);
+            let rawText = response.text || "";
+            const match = rawText.match(/\{[\s\S]*\}/);
+            if (match) rawText = match[0];
+            if (!rawText) throw new Error("Empty response");
+            const parsed = JSON.parse(rawText);
 
-          // Pick best frame per allowed angle
-          const byAngle: Record<number, { frameIndex: number; qualityScore: number; noteAr: string }> = {};
-          const classified = Array.isArray(parsed.frames) ? parsed.frames : [];
+            const classified = Array.isArray(parsed.frames) ? parsed.frames : [];
+            let byAngle = selectUniqueAngleFrames(classified, validFrameIndices, true);
 
-          for (const item of classified) {
-            const idxNum = Number(item?.frameIndex);
-            const rawAngle = Number(item?.angleDeg);
-            if (!Number.isInteger(idxNum) || idxNum < 0 || idxNum >= limitedInput.length) continue;
-            if (!item?.isExteriorCar || item?.isSameCar === false || rawAngle < 0) continue;
-
-            const snapped = snapToAllowedAngle(rawAngle);
-            if (snapped === null) continue;
-
-            const score = Math.max(0, Math.min(100, Math.round(Number(item?.qualityScore) || 75)));
-            if (!byAngle[snapped] || score > byAngle[snapped].qualityScore) {
-              byAngle[snapped] = {
-                frameIndex: idxNum,
-                qualityScore: score,
-                noteAr: String(item?.noteAr || "").trim(),
-              };
+            if (Object.keys(byAngle).length === 0) {
+              byAngle = selectUniqueAngleFrames(classified, validFrameIndices, false);
             }
-          }
 
-          if (Object.keys(byAngle).length === 0) {
-            for (const item of classified) {
-              const idxNum = Number(item?.frameIndex);
-              const rawAngle = Number(item?.angleDeg);
-              if (!Number.isInteger(idxNum) || idxNum < 0 || idxNum >= limitedInput.length) continue;
-              if (rawAngle < 0) continue;
-              const snapped = snapToAllowedAngle(rawAngle);
-              if (snapped === null) continue;
-              const score = Math.max(0, Math.min(100, Math.round(Number(item?.qualityScore) || 65)));
-              if (!byAngle[snapped] || score > byAngle[snapped].qualityScore) {
-                byAngle[snapped] = {
-                  frameIndex: idxNum,
-                  qualityScore: score,
-                  noteAr: String(item?.noteAr || "").trim(),
-                };
+            const selectedAngles = ALLOWED_ANGLES.filter((deg) => Boolean(byAngle[deg])).map((deg) => {
+              const chosen = byAngle[deg];
+              return {
+                angleDeg: deg,
+                labelAr: ANGLE_LABELS[deg],
+                frameIndex: chosen.frameIndex,
+                confidence: chosen.qualityScore,
+                isConfirmedAngle: true,
+                isApproximate: false,
+                mismatchNote: chosen.noteAr || "",
+                modelUsed: "gemini-vision-walkaround",
+              };
+            });
+
+            if (selectedAngles.length === 0) {
+              return res.status(400).json({
+                error: "لم يُعثر على لقطات خارجية واضحة للسيارة في الفيديو أو الصور المرفوعة. يرجى رفع لقطات واضحة من خارج السيارة.",
+              });
+            }
+
+            const coveredAngles = selectedAngles.map((a) => a.angleDeg);
+            const missingAngles = ALLOWED_ANGLES.filter((deg) => !byAngle[deg]);
+            const rejectedFramesCount = Math.max(0, validParts.length - selectedAngles.length);
+
+            return res.status(200).json({
+              identity: {
+                ...(parsed.identity || {}),
+                coveredReferenceAngles: coveredAngles,
+              },
+              selectedAngles,
+              missingAngles,
+              rejectedFramesCount,
+              modelUsed: modelName,
+            });
+          } catch (err: any) {
+            const classifiedErr = classifyGeminiError(err);
+            console.error(`car-360-classify-frames error (key ${i + 1}, model ${modelName}, kind ${classifiedErr.kind})`);
+            if (classifiedErr.kind === "invalid_key") {
+              sawInvalidKey = true;
+              keyInvalid = true;
+              break;
+            }
+            if (classifiedErr.kind === "bad_request") {
+              return res.status(400).json({ error: "صيغة الصور أو إطارات الفيديو المرفوعة غير صالحة." });
+            }
+            if (classifiedErr.kind === "model_not_found") {
+              break;
+            }
+            if (classifiedErr.kind === "quota") {
+              sawQuota = true;
+              break;
+            }
+            if (classifiedErr.kind === "transient") {
+              sawTransient = true;
+              if (attempt === 0) {
+                await sleep(450);
+                continue;
               }
             }
+            break;
           }
-
-          const selectedAngles = ALLOWED_ANGLES.filter((deg) => Boolean(byAngle[deg])).map((deg) => {
-            const chosen = byAngle[deg];
-            return {
-              angleDeg: deg,
-              labelAr: ANGLE_LABELS[deg],
-              frameIndex: chosen.frameIndex,
-              confidence: chosen.qualityScore,
-              isConfirmedAngle: true,
-              isApproximate: false,
-              mismatchNote: "",
-              modelUsed: "gemini-vision-walkaround",
-            };
-          });
-
-          if (selectedAngles.length === 0) {
-            return res.status(400).json({
-              error: "لم يُعثر على لقطات خارجية واضحة للسيارة في الفيديو أو الصور المرفوعة. يرجى رفع لقطات واضحة من خارج السيارة.",
-            });
-          }
-
-          const coveredAngles = selectedAngles.map((a) => a.angleDeg);
-          const missingAngles = ALLOWED_ANGLES.filter((deg) => !byAngle[deg]);
-
-          return res.status(200).json({
-            identity: {
-              ...(parsed.identity || {}),
-              coveredReferenceAngles: coveredAngles,
-            },
-            selectedAngles,
-            missingAngles,
-            modelUsed: modelName,
-          });
-        } catch (err: any) {
-          lastError = err;
-          console.error(`car-360-classify-frames error (key ${i + 1}, model ${modelName}):`, err?.message);
-          if (String(err?.message || "").includes("INVALID_ARGUMENT")) break;
         }
+        if (keyInvalid) break;
       }
     }
 
+    if (sawQuota) {
+      return res.status(429).json({ error: "تم بلوغ الحد المؤقت لطلبات Gemini، يرجى الانتظار دقيقة ثم المحاولة." });
+    }
+    if (sawTransient) {
+      return res.status(503).json({ error: "خدمة الفرز تشهد ضغطاً مؤقتاً، يرجى إعادة المحاولة بعد لحظات." });
+    }
+    if (sawInvalidKey) {
+      return res.status(403).json({ error: "مفاتيح Gemini API الحالية غير صالحة." });
+    }
     return res.status(502).json({
       error: "تعذر فرز زوايا الفيديو أو الصور عبر Gemini Vision حالياً، يرجى المحاولة مرة أخرى.",
-      details: lastError?.message,
     });
   } catch (error: any) {
-    console.error("Final error in car-360-classify-frames:", error);
+    console.error("Final error in car-360-classify-frames:", error?.message || "unknown");
     return res.status(500).json({
-      error: error?.message || "حدث خطأ غير متوقع أثناء فرز لقطات 360°.",
+      error: "حدث خطأ غير متوقع أثناء فرز لقطات 360°.",
     });
   }
 }

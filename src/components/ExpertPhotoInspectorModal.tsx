@@ -25,16 +25,21 @@ import { cn } from '../lib/utils';
 import { toast } from 'sonner';
 import DefectZoomModal, { ZoomableDefect } from './DefectZoomModal';
 import { mapBoxToSvgCoords } from '../utils/visualInspectionMath';
+import { postJsonWithHandling } from '../utils/apiClient';
 
 export interface PerImageReport {
   imageIndex: number;
   view_type: string;
+  image_clarity?: 'clear' | 'moderate' | 'blurry_or_unusable';
+  is_sufficient_for_report?: boolean;
   image_quality_note: string;
   is_clean_car: boolean;
   is_engine_bay: boolean;
-  condition_score: number;
+  is_interior_view?: boolean;
+  condition_score: number | null;
   summary: string;
   paint_analysis: string;
+  uninspected_areas?: string[];
   invalid_coordinates_count: number;
   error?: string;
   defects: ZoomableDefect[];
@@ -62,12 +67,16 @@ export interface EngineInspectionReport {
 
 export interface PhotoInspectionReport {
   analyzedImagesCount: number;
+  usableImagesCount?: number;
   failedImagesCount: number;
+  insufficientQualityReport?: boolean;
+  insufficientQualityReason?: string;
   invalidCoordinatesTotal: number;
-  overallConditionScore: number;
+  overallConditionScore: number | null;
   overallTrustLevel: string;
   executiveSummary: string;
   paintAndBodyAnalysis: string;
+  uninspectedAreas?: string[];
   perImageReports: PerImageReport[];
   defects: ZoomableDefect[];
   remanufacturedOrRepaintedZones: RemanufacturedZone[];
@@ -76,6 +85,8 @@ export interface PhotoInspectionReport {
   allPossibleScenariosSummary: string[];
   buyerFieldChecklist: string[];
   estimatedTotalCosmeticAndMechanicalFixDzd: number | null;
+  costDisclaimer?: string;
+  visualVsMechanicalDisclaimer?: string;
 }
 
 interface InspectorImageItem {
@@ -220,34 +231,14 @@ export default function ExpertPhotoInspectorModal({
         return { url: resolvedUrl };
       });
 
-      const response = await fetch('/api/gemini/inspect-car-photos', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const parsed = await postJsonWithHandling<PhotoInspectionReport>(
+        '/api/gemini/inspect-car-photos',
+        {
           images: payloadImages,
           adContext: adContext || {},
-        }),
-      });
-
-      const rawResponseText = await response.text();
-      let data: any = null;
-      try {
-        data = rawResponseText ? JSON.parse(rawResponseText) : null;
-      } catch {
-        if (response.status === 413) {
-          throw new Error('حجم الصور كبير جداً على السيرفر، يرجى تجربة عدد أقل من الصور أو صور أصغر.');
-        }
-        if (response.status >= 500) {
-          throw new Error('حدث خطأ مؤقت في السيرفر أثناء معالجة الصور، يرجى إعادة المحاولة.');
-        }
-        throw new Error('استجابة غير متوقعة من السيرفر أثناء فحص الصور.');
-      }
-
-      if (!response.ok) {
-        throw new Error(data?.error || 'تعذر تحليل الصور عبر Gemini Vision');
-      }
-
-      const parsed = data as PhotoInspectionReport;
+        },
+        { timeoutMs: 65000 }
+      );
       setReport(parsed);
 
       const firstDef = parsed.defects?.[0];
@@ -258,7 +249,9 @@ export default function ExpertPhotoInspectorModal({
         setSelectedDefectId(null);
       }
 
-      if (parsed.invalidCoordinatesTotal > 0) {
+      if (parsed.insufficientQualityReport) {
+        toast.warning('الصور غير واضحة أو غير كافية — يرجى رفع صور أوضح لإتمام التقرير.');
+      } else if (parsed.invalidCoordinatesTotal > 0) {
         toast.warning(`تنبيه: ${parsed.invalidCoordinatesTotal} ملاحظة لم ترجع إحداثيات دقيقة فلم يُرسم لها مربع.`);
       } else {
         toast.success('اكتمل الفحص البصري للصور بنجاح');
@@ -283,19 +276,29 @@ export default function ExpertPhotoInspectorModal({
       return;
     }
 
+    const MAX_IMAGE_MB = 15;
     const picked = Array.from(files).slice(0, remainingSlots);
     const added: InspectorImageItem[] = [];
     for (let i = 0; i < picked.length; i++) {
+      const file = picked[i];
+      if (!file.type || !file.type.startsWith('image/')) {
+        toast.error(`الملف "${file.name}" ليس صورة صالحة. يرجى اختيار صور JPG أو PNG أو WEBP.`);
+        continue;
+      }
+      if (file.size > MAX_IMAGE_MB * 1024 * 1024) {
+        toast.error(`حجم الصورة "${file.name}" يتجاوز ${MAX_IMAGE_MB} ميجابايت.`);
+        continue;
+      }
       try {
-        const compressed = await compressImageToDataUrl(picked[i]);
+        const compressed = await compressImageToDataUrl(file);
         added.push({
           id: `up_${Date.now()}_${i}`,
           src: compressed,
           sourceType: 'upload',
-          label: picked[i].name,
+          label: file.name,
         });
       } catch {
-        toast.error(`تعذر قراءة الصورة ${picked[i].name}`);
+        toast.error(`تعذر قراءة الصورة ${file.name}`);
       }
     }
 
@@ -363,10 +366,14 @@ export default function ExpertPhotoInspectorModal({
   const badgeH = Math.max(24, nat.width * 0.032);
   const badgeW = Math.max(34, nat.width * 0.044);
 
-  const scoreColor =
-    (report?.overallConditionScore || 0) >= 80
+  const hasNumericScore =
+    typeof report?.overallConditionScore === 'number' && Number.isFinite(report.overallConditionScore);
+  const scoreValue = hasNumericScore ? (report!.overallConditionScore as number) : 0;
+  const scoreColor = !hasNumericScore
+    ? 'text-amber-300 border-amber-500/40 bg-amber-500/15'
+    : scoreValue >= 80
       ? 'text-emerald-400 border-emerald-500/40 bg-emerald-500/15'
-      : (report?.overallConditionScore || 0) >= 55
+      : scoreValue >= 55
         ? 'text-amber-300 border-amber-500/40 bg-amber-500/15'
         : 'text-rose-400 border-rose-500/40 bg-rose-500/15';
 
@@ -614,6 +621,19 @@ export default function ExpertPhotoInspectorModal({
                       </div>
                     )}
 
+                    {!currentImageReport.error &&
+                      (currentImageReport.is_sufficient_for_report === false ||
+                        currentImageReport.image_clarity === 'blurry_or_unusable') && (
+                        <div className="rounded-2xl border border-rose-500/45 bg-rose-950/35 p-3 text-xs text-rose-200 flex items-center gap-2">
+                          <AlertTriangle size={18} className="text-rose-400 shrink-0" />
+                          <span>
+                            <strong>صورة غير واضحة كفاية:</strong>{' '}
+                            {currentImageReport.image_quality_note ||
+                              'يرجى إعادة تصوير هذه الزاوية بوضوح وإضاءة جيدة.'}
+                          </span>
+                        </div>
+                      )}
+
                     {!currentImageReport.error && currentImageReport.is_clean_car && (
                       <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-200 flex items-center gap-2">
                         <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
@@ -716,6 +736,31 @@ export default function ExpertPhotoInspectorModal({
 
                 {report && (
                   <>
+                    {/* Insufficient Quality Gate Alert */}
+                    {report.insufficientQualityReport && (
+                      <div className="rounded-2xl border border-amber-500/50 bg-amber-950/35 p-4 text-xs text-amber-100 space-y-2.5">
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle size={18} className="text-amber-400 shrink-0 mt-0.5" />
+                          <div className="space-y-1">
+                            <p className="font-black text-amber-300">
+                              تعذر إصدار تقييم نهائي — الصور الحالية غير واضحة أو غير كافية
+                            </p>
+                            <p className="leading-relaxed text-amber-100/90">
+                              {report.insufficientQualityReason}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="w-full py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5"
+                        >
+                          <Camera size={14} />
+                          <span>رفع صور أوضح للسيارة والمحرك</span>
+                        </button>
+                      </div>
+                    )}
+
                     {/* Executive Summary Card */}
                     <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4 space-y-3">
                       <div className="flex items-center justify-between gap-3">
@@ -724,22 +769,50 @@ export default function ExpertPhotoInspectorModal({
                           <p className="text-sm font-black text-white">{report.overallTrustLevel}</p>
                         </div>
                         <div className={cn('px-3.5 py-2 rounded-2xl border text-center shrink-0', scoreColor)}>
-                          <p className="text-xl font-black leading-none">{report.overallConditionScore}</p>
-                          <p className="text-[10px] font-bold mt-0.5">/ 100</p>
+                          <p className="text-xl font-black leading-none">
+                            {hasNumericScore ? report.overallConditionScore : '—'}
+                          </p>
+                          <p className="text-[10px] font-bold mt-0.5">
+                            {hasNumericScore ? '/ 100' : 'غير محدد'}
+                          </p>
                         </div>
                       </div>
 
                       <p className="text-xs text-white/80 leading-relaxed">{report.executiveSummary}</p>
 
-                      {report.estimatedTotalCosmeticAndMechanicalFixDzd &&
+                      {report.uninspectedAreas && report.uninspectedAreas.length > 0 && (
+                        <div className="rounded-xl bg-white/[0.03] border border-white/10 p-2.5 space-y-1.5">
+                          <p className="text-[11px] font-black text-cyan-300">
+                            أجزاء لم يتسنَّ فحصها من الصور المرفوعة:
+                          </p>
+                          <ul className="space-y-0.5 text-[11px] text-white/75 list-disc pr-4">
+                            {report.uninspectedAreas.map((area, idx) => (
+                              <li key={idx}>{area}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {report.estimatedTotalCosmeticAndMechanicalFixDzd !== null &&
                         report.estimatedTotalCosmeticAndMechanicalFixDzd > 0 && (
-                          <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 flex items-center justify-between text-xs">
-                            <span className="text-amber-200 font-bold">تكلفة الإصلاح التقديرية (للعيوب المحددة):</span>
-                            <span className="font-black text-amber-300">
-                              {report.estimatedTotalCosmeticAndMechanicalFixDzd.toLocaleString()} دج
-                            </span>
+                          <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 space-y-1 text-xs">
+                            <div className="flex items-center justify-between">
+                              <span className="text-amber-200 font-bold">تكلفة الإصلاح التقديرية (استئناسية):</span>
+                              <span className="font-black text-amber-300">
+                                {report.estimatedTotalCosmeticAndMechanicalFixDzd.toLocaleString()} دج
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-amber-200/80">
+                              {report.costDisclaimer || 'تقدير تقريبي للاستئناس وليس عرض سعر رسمياً.'}
+                            </p>
                           </div>
                         )}
+
+                      <div className="rounded-xl bg-slate-900/80 border border-white/10 px-3 py-2 text-[10px] text-white/65 leading-relaxed">
+                        <strong className="text-white/85">تنبيه مهم: </strong>
+                        {report.visualVsMechanicalDisclaimer ||
+                          'الفحص البصري يكشف العيوب الظاهرة في الصور فقط ولا يكشف الأعطال الميكانيكية أو الإلكترونية الخفية.'}
+                      </div>
                     </div>
 
                     {/* Report Tabs */}

@@ -14,6 +14,7 @@ import { toast } from 'sonner';
 import { cn } from '../lib/utils';
 import Hologram3DChart, { HologramPoint } from './Hologram3DChart';
 import { getStoredLocalAds, mergeAndDeduplicateAds } from '../utils/adUtils';
+import { postJsonWithHandling } from '../utils/apiClient';
 
 interface MarketAnalysisPopupProps {
   isOpen: boolean;
@@ -423,25 +424,11 @@ export default function MarketAnalysisPopup({ isOpen, onClose, ad }: MarketAnaly
         ? { ...ad, price: normalizePriceDzd(ad.price) }
         : {};
 
-      const response = await fetch('/api/gemini/market-analysis', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          adDetails: normalizedAdForApi,
-          marketData: similarAdsSummary,
-          platformStats: computedStats,
-        }),
+      const result = await postJsonWithHandling<any>('/api/gemini/market-analysis', {
+        adDetails: normalizedAdForApi,
+        marketData: similarAdsSummary,
+        platformStats: computedStats,
       });
-
-      if (!response.ok) {
-        let errMsg = 'فشل في جلب البيانات';
-        try {
-          const errData = await response.json();
-          if (errData.error) errMsg = errData.error;
-        } catch (e) {}
-        throw new Error(errMsg);
-      }
-      const result = await response.json();
       const normFair = normalizePriceDzd(result.fairPrice) || computedBasePrice;
       const fallback = generateLocalFallbackData(normFair, computedStats);
 
